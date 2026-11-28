@@ -164,7 +164,17 @@ test('host and Origin protections, HTTP methods, input and request size bounds',
   assert.equal(badHostStatus, 403);
   assert.equal((await fetch(f.url, { method: 'POST', headers: { ...headers, Origin: 'https://attacker.test' }, body })).status, 403);
   for (const method of ['GET', 'DELETE', 'PUT']) assert.equal((await fetch(f.url, { method, headers })).status, 405);
-  assert.equal((await fetch(f.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'admin/grant', params: {} }) })).status, 403);
+  for (const method of ['admin/grant', 'logging/setLevel']) {
+    const response = await fetch(f.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 'probe', method, params: {} }) });
+    assert.equal(response.status, 200);
+    const message = await response.json();
+    assert.equal(message.id, 'probe');
+    assert.equal(message.error.code, -32601);
+  }
+  const notification = await fetch(f.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/probe' }) });
+  assert.equal(notification.status, 202);
+  assert.equal(await notification.text(), '');
+  assert.equal((await f.client.listTools()).tools.length, 7);
   for (const key of ['__proto__', 'prototype', 'constructor']) {
     const rawArgs = JSON.parse('{"path":"src/main.ts","' + key + '":"extra"}');
     assert.equal((await fetch(f.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'read_file', arguments: rawArgs } }) })).status, 400);

@@ -49,7 +49,9 @@ export async function apply(ctx, config = {}) {
   }
   const oauth = new ProjectOAuth({ stateDir, origin: () => admin.origin });
   await oauth.init();
-  const mcpHandler = createMcpHandler({ stateDir, basePath: MCP_PATH, oauth, allowedHosts: () => [...new Set([...admin.allowedHosts, new URL(ctx.webServer.getOrigin()).host])], audit: () => {} });
+  const mcpHandler = createMcpHandler({ stateDir, basePath: MCP_PATH, oauth, allowedHosts: () => [...new Set([...admin.allowedHosts, new URL(ctx.webServer.getOrigin()).host])], audit: ({ unsupportedMethod, status }) => {
+    if (unsupportedMethod) console.info('[project-readonly-mcp] unsupported RPC', JSON.stringify({ method: unsupportedMethod, status }));
+  } });
   for (const route of [MCP_PATH, oauth.oauthPath, '/.well-known/oauth-protected-resource' + MCP_PATH, '/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
     ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: route, handler: mcpHandler }));
   }
