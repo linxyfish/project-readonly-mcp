@@ -220,9 +220,15 @@ test('consent prevents CSRF and escapes untrusted client/project names', async t
   const f = await fixture(t, { name: payload }); const client = await register(f, 'none', { client_name: payload });
   const auth = await consent(f, client);
   assert.equal(auth.html.includes(payload), false); assert.ok(auth.html.includes('&lt;script&gt;')); assert.equal(auth.html.includes('<script>'), false);
-  assert.match(auth.headers.get('content-security-policy'), /form-action 'self'/); assert.match(auth.headers.get('content-security-policy'), /frame-ancestors 'none'/); assert.equal(auth.headers.get('x-frame-options'), 'DENY'); assert.equal(auth.headers.get('referrer-policy'), 'no-referrer'); assert.equal(auth.html.includes(f.a.token), false);
+  assert.match(auth.headers.get('content-security-policy'), /form-action 'self'/); assert.match(auth.headers.get('content-security-policy'), /frame-ancestors 'none'/); assert.equal(auth.headers.get('x-frame-options'), 'DENY'); assert.equal(auth.headers.get('referrer-policy'), 'same-origin'); assert.equal(auth.html.includes(f.a.token), false);
   assert.equal((await approve(f, auth, f.a.token, {}, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await approve(f, auth, f.a.token, {}, { Origin: 'null' })).status, 403);
+  assert.equal((await approve(f, auth, f.a.token, {}, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' })).status, 403);
   assert.equal((await approve(f, auth, f.a.token, {}, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await approve(f, auth, f.a.token, {}, { 'Sec-Fetch-Site': 'same-site' })).status, 403);
   assert.equal((await form(f, '/oauth/approve', { transaction: random(), credential: f.a.token, decision: 'allow' })).status, 400);
-  assert.equal((await approve(f, auth, f.a.token, {}, { Origin: f.origin })).status, 302);
+  const allowed = await approve(f, auth, f.a.token, {}, { Origin: f.origin, 'Sec-Fetch-Site': 'same-origin' });
+  assert.equal(allowed.status, 302); assert.equal(allowed.headers.get('referrer-policy'), 'no-referrer');
+  const nullOriginAuth = await consent(f, client);
+  assert.equal((await approve(f, nullOriginAuth, f.a.token, {}, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' })).status, 302);
 });
