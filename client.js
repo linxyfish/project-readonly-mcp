@@ -127,7 +127,16 @@ window.__ModuleLoader__.load({
       '新连接': 'New',
       '当前版本': 'Current version', '最新版本': 'Latest version', '检查更新': 'Check for updates',
       '正在检查版本…': 'Checking for updates…', '无法检查最新版本': 'Unable to check latest version',
-      '发现新版本': 'Update available', '已是最新版本': 'Up to date', '查看更新': 'View update'
+      '发现新版本': 'Update available', '已是最新版本': 'Up to date', '查看更新': 'View update',
+      '下载并立即生效': 'Download and apply', '正在准备更新…': 'Preparing update…',
+      '正在下载新版…': 'Downloading update…', '正在安装依赖…': 'Installing dependencies…',
+      '正在应用更新…': 'Applying update…', '更新已生效': 'Update applied', '更新失败': 'Update failed',
+      '更新成功，页面即将自动刷新。': 'Update applied. This page will refresh automatically.',
+      '更新完成后自动刷新页面。': 'This page refreshes automatically after the update.',
+      '请先保存并隐藏连接信息，再更新。': 'Save and hide the connection details before updating.',
+      '当前宿主不支持在线应用更新。': 'This host does not support applying updates online.',
+      '正在恢复更新进度…': 'Restoring update progress…',
+      '暂时无法获取更新进度，正在重试…': 'Update progress is temporarily unavailable. Retrying…'
     };
     const zh = Object.fromEntries(Object.keys(en).map(key => [key, key]));
 
@@ -211,6 +220,9 @@ window.__ModuleLoader__.load({
 
       /* Alerts */
       '.prm-alert{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:11px 14px;margin-bottom:16px;border:1px solid var(--dsw-alias-border-l3,#e5e7eb);border-left:3px solid var(--dsw-alias-state-business-primary,#2563eb);border-radius:8px;background:var(--prm-surface-subtle);font-size:13.5px;overflow-wrap:anywhere}',
+      '.prm-update{flex-wrap:wrap;align-items:center}',
+      '.prm-update>.prm-row{flex-shrink:0}',
+      '.prm-update .prm-button{min-height:44px}',
       '.prm-error{border-left-color:var(--dsw-alias-state-error-primary,#dc2626);background:var(--prm-danger-soft);color:var(--dsw-alias-state-error-primary,#dc2626)}',
       '.prm-alert-close{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:-4px -4px -4px 0;border:none;border-radius:6px;background:transparent;color:inherit;cursor:pointer;flex:none;opacity:.7}',
       '.prm-alert-close:hover{opacity:1;background:var(--dsw-alias-interactive-bg-hover,#f3f4f6)}',
@@ -329,7 +341,7 @@ window.__ModuleLoader__.load({
         useSyncExternalStore(fn => ctx.locale.subscribe(fn), () => ctx.locale.getLocale(), () => 'zh');
         const [status, setStatus] = useState(null);
         const [grants, setGrants] = useState([]);
-        const [busy, setBusy] = useState(false);
+        const [operationBusy, setBusy] = useState(false);
         const [initial, setInitial] = useState(true);
         const [error, setError] = useState('');
         const [notice, setNotice] = useState('');
@@ -346,6 +358,12 @@ window.__ModuleLoader__.load({
         const [detailTab, setDetailTab] = useState('grants');
         const [versionInfo, setVersionInfo] = useState(null);
         const [checkingVersion, setCheckingVersion] = useState(true);
+        const [updateInfo, setUpdateInfo] = useState({ phase: 'recovering' });
+        const [updatePosting, setUpdatePosting] = useState(false);
+        const [updatePollError, setUpdatePollError] = useState(false);
+        const updateActive = ['recovering', 'checking', 'downloading', 'installing', 'applying'].includes(updateInfo?.phase);
+        const busy = operationBusy || updatePosting || updateActive;
+        const updateSeen = useRef(null);
         const sequence = useRef(0), nameRef = useRef(null), copyRef = useRef(null);
 
         async function request(action, method = 'GET', body, signal) {
@@ -379,8 +397,52 @@ window.__ModuleLoader__.load({
           finally { if (!signal?.aborted) setCheckingVersion(false); }
         }
 
+        function rememberUpdate(value) {
+          updateSeen.current = value.startedAt;
+          try { sessionStorage.setItem('prm-update-pending', value.startedAt); } catch {}
+        }
+        function receiveUpdate(value) {
+          setUpdateInfo(value); setUpdatePollError(false);
+          if (['checking', 'downloading', 'installing', 'applying'].includes(value.phase)) rememberUpdate(value);
+          if (value.phase === 'failed') {
+            setError(value.error || t('更新失败'));
+            try { sessionStorage.removeItem('prm-update-pending'); } catch {}
+          }
+          if (value.phase === 'succeeded') {
+            let pending = updateSeen.current;
+            try { pending = sessionStorage.getItem('prm-update-pending') || pending; sessionStorage.removeItem('prm-update-pending'); } catch {}
+            updateSeen.current = null;
+            if (pending === value.startedAt) {
+              setNotice(t('更新成功，页面即将自动刷新。'));
+              window.location.reload();
+            }
+          }
+        }
+        async function startUpdate() {
+          if (busy) return;
+          if (secret) { setError(t('请先保存并隐藏连接信息，再更新。')); return; }
+          setUpdatePosting(true); setError(''); setNotice('');
+          try { receiveUpdate(await request('update', 'POST', {})); }
+          catch (e) { setError(e.message); setUpdateInfo({ phase: 'recovering' }); setUpdatePollError(true); }
+          finally { setUpdatePosting(false); }
+        }
+        useEffect(() => {
+          if (!updateActive) return;
+          const controller = new AbortController(); let timer;
+          const poll = async () => {
+            try { const value = await request('update', 'GET', undefined, controller.signal); if (!controller.signal.aborted) receiveUpdate(value); }
+            catch { if (!controller.signal.aborted) setUpdatePollError(true); }
+            finally { if (!controller.signal.aborted) timer = setTimeout(poll, 1500); }
+          };
+          timer = setTimeout(poll, 750);
+          return () => { controller.abort(); clearTimeout(timer); };
+        }, [updateActive]);
+
         useEffect(() => {
           const controller = new AbortController();
+          request('update', 'GET', undefined, controller.signal)
+            .then(value => { if (!controller.signal.aborted) receiveUpdate(value); })
+            .catch(() => { if (!controller.signal.aborted) setUpdatePollError(true); });
           refreshVersion(controller.signal);
           reload(controller.signal)
             .catch(e => { if (!controller.signal.aborted) setError(e.message); })
@@ -625,13 +687,18 @@ window.__ModuleLoader__.load({
               h('div', { className: 'prm-row' },
                 button(h(React.Fragment, null, h(RefreshIcon), h('span', null, t('刷新'))), () => run(() => reload()), { className: 'prm-button prm-small', disabled: busy }))),
 
-            h('div', { className: 'prm-alert', role: 'status' },
+            h('div', { className: 'prm-alert prm-update', role: 'status', 'aria-live': 'polite', 'aria-busy': updateActive || updatePosting },
+              h('div', { className: 'prm-stack', style: { gap: 8 } },
               h('div', { className: 'prm-row' },
                 h('span', null, t('当前版本') + '：' + (status?.version || versionInfo?.currentVersion || '—')),
                 h('span', null, t('最新版本') + '：' + (versionInfo?.latestVersion || '—')),
                 h('span', { className: versionInfo?.updateAvailable ? 'prm-badge prm-badge-accent' : 'prm-hint' }, t(checkingVersion ? '正在检查版本…' : versionInfo?.status !== 'ok' ? '无法检查最新版本' : versionInfo.updateAvailable ? '发现新版本' : '已是最新版本')),
-                versionInfo?.updateAvailable ? h('a', { className: 'prm-guide', href: 'https://github.com/linxyfish/project-readonly-mcp', target: '_blank', rel: 'noreferrer' }, t('查看更新')) : null),
-              button(t('检查更新'), () => refreshVersion(), { className: 'prm-button prm-small', disabled: checkingVersion })),
+                updateInfo?.phase === 'succeeded' ? h('span', { className: 'prm-hint' }, t('更新已生效')) : null),
+                updateActive || updatePosting ? h('p', { className: 'prm-hint' }, t(updatePollError ? '暂时无法获取更新进度，正在重试…' : ({ recovering: '正在恢复更新进度…', checking: '正在准备更新…', downloading: '正在下载新版…', installing: '正在安装依赖…', applying: '正在应用更新…' }[updateInfo?.phase] || '正在准备更新…'))) :
+                versionInfo?.updateAvailable ? h('p', { className: 'prm-hint' }, t(secret ? '请先保存并隐藏连接信息，再更新。' : status?.updateSupported === false ? '当前宿主不支持在线应用更新。' : '更新完成后自动刷新页面。')) : null),
+              h('div', { className: 'prm-row' },
+                versionInfo?.updateAvailable || (updateActive && updateInfo?.phase !== 'recovering') || updatePosting ? button(t(updateActive || updatePosting ? '正在应用更新…' : '下载并立即生效'), startUpdate, { className: 'prm-button prm-primary', disabled: busy || checkingVersion || !updateInfo || !!secret || status?.updateSupported === false }) : null,
+                button(t('检查更新'), () => refreshVersion(), { className: 'prm-button', disabled: checkingVersion || busy }))),
             error ? h('div', { className: 'prm-alert prm-error', role: 'alert' },
               h('span', null, error),
               h('button', { type: 'button', className: 'prm-alert-close', 'aria-label': t('关闭提示'), onClick: () => setError('') }, h(CloseIcon))) : null,

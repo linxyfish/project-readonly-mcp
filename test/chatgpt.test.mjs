@@ -66,6 +66,9 @@ test('ChatGPT tools advertise schemas and readonly annotations alongside the ori
   const client = new Client({ name: 'chatgpt-test', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(f.resource), { requestInit: { headers: { Authorization: 'Bearer ' + f.a.token } } }));
   t.after(() => client.close());
+  assert.deepEqual(await client.listResources(), { resources: [] });
+  assert.deepEqual(await client.listResourceTemplates(), { resourceTemplates: [] });
+  assert.deepEqual(await client.listPrompts(), { prompts: [] });
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), ['fetch', 'search', 'get_project_overview', 'list_directory', 'find_files', 'search_text', 'read_file'].sort());
   for (const name of ['search', 'fetch']) {

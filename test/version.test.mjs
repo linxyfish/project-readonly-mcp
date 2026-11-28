@@ -20,6 +20,7 @@ test('checks commit ancestry and displays abbreviated hashes', async () => {
     assert.deepEqual(calls, [VERSION_SOURCE, 'https://api.github.com/repos/linxyfish/project-readonly-mcp/compare/' + current + '...' + latest]);
     assert.equal(result.currentVersion, current.slice(0, 12));
     assert.equal(result.latestVersion, latest.slice(0, 12));
+    assert.equal(result.latestCommit, latest);
     assert.equal(result.updateAvailable, expected);
     assert.equal(result.status, 'ok');
   }
