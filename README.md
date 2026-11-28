@@ -2,7 +2,7 @@
 
 在 DSH 左侧 **MCP 连接器下方**打开“项目只读共享”，选择项目内允许读取的文件或目录，生成独立 MCP URL 和 Bearer 凭证，供 ChatGPT 客户端、Gemini 网页版自定义应用、Gemini CLI 等远程 MCP 客户端连接。
 
-插件包含 DSH Host、React 管理页面和 Streamable HTTP MCP 服务，复用 DSH 现有监听端口，随 DSH 启停。版本：0.3.0。
+插件包含 DSH Host、React 管理页面和 Streamable HTTP MCP 服务，复用 DSH 现有监听端口，随 DSH 启停。版本：0.3.1。
 
 ## 环境要求
 
@@ -32,6 +32,8 @@ npm test
 默认复用 DSH origin。远程客户端需要其他域名时，在管理页保存可访问的 HTTP(S) origin，或者在插件配置中设置 `publicOrigin`。状态默认保存在包的兄弟目录 `../.project-readonly-mcp-state`；可在 Host 插件配置中用绝对路径 `stateDir` 指定私有目录。状态目录与共享项目不得互相包含。升级现有安装时，应保留原 `stateDir`，以保留授权。
 
 本地开发修改代码后，重新启用插件并刷新页面；Host 在加载插件时刷新浏览器资源指纹。若插件管理器提示需要重启，则按其提示重启 DSH 后生效。
+
+管理页面会检查 GitHub 仓库 `main` 分支的包版本，并显示当前版本、最新版本及更新提示。发布新版本时需同步更新仓库中的 `package.json`；检查失败时页面会显示无法检查。更新代码后重新启用插件并刷新页面。
 
 ## 页面使用
 

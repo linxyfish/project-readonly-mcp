@@ -19,7 +19,7 @@ export async function apply(ctx, config = {}) {
   await admin.init();
   // Management routes use DSH's owner-only authenticated Fetch registry. MCP
   // credentials never authorize these routes, and no grant-management AI tools exist.
-  for (const [action, methods] of Object.entries({ status: ['GET'], grants: ['GET', 'POST'], browse: ['POST'], settings: ['PUT'], revoke: ['POST'], rotate: ['POST'] })) {
+  for (const [action, methods] of Object.entries({ status: ['GET'], version: ['GET'], grants: ['GET', 'POST'], browse: ['POST'], settings: ['PUT'], revoke: ['POST'], rotate: ['POST'] })) {
     ctx.effect(() => ctx.connection.fetch.register({ path: '/api/project-readonly/' + action, methods, requestBody: 'buffered', fetch: request => admin.request(action, request) }));
   }
   const oauth = new ProjectOAuth({ stateDir, origin: () => admin.origin });

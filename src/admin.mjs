@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createGrant, getGrant, listGrants, revokeGrant, validateProjectRoot } from './store.mjs';
 import { listDirectory, openScoped } from './files.mjs';
+import { CURRENT_VERSION, checkVersion } from './version.mjs';
 
 export const MCP_PATH = '/project-readonly/mcp';
 const HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -56,7 +57,7 @@ export class ProjectReadonlyAdmin {
     return this.status();
   }
   async status() {
-    return { version: '0.3.0', geminiWeb: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:') }, publicOrigin: this.publicOrigin, effectiveOrigin: this.origin, mcpPath: MCP_PATH,
+    return { version: CURRENT_VERSION, geminiWeb: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:') }, publicOrigin: this.publicOrigin, effectiveOrigin: this.origin, mcpPath: MCP_PATH,
       transport: 'streamable-http', security: this.origin.startsWith('https:') ? 'https' : 'http', workspaces: await this.workspaceOptions(),
       chatgpt: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:'), retrievalTools: ['search', 'fetch'] },
       capabilities: ['get_project_overview', 'list_directory', 'find_files', 'search_text', 'read_file', 'search', 'fetch'] };
@@ -120,6 +121,7 @@ export class ProjectReadonlyAdmin {
       if (request.headers.get('sec-fetch-site') === 'cross-site') throw new AdminError('只允许从当前 DSH 页面操作。', 403);
       if (request.method !== 'GET' && request.headers.get('x-dsh-project-readonly') !== '1') throw new AdminError('缺少页面操作标识。', 403);
       if (action === 'status' && request.method === 'GET') return json(await this.status());
+      if (action === 'version' && request.method === 'GET') return json(await checkVersion());
       if (action === 'grants' && request.method === 'GET') return json(await this.grants());
       if (!['POST', 'PUT'].includes(request.method)) throw new AdminError('不支持此请求方法。', 405);
       if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) throw new AdminError('请使用 JSON 请求。', 415);

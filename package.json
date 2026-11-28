@@ -1,6 +1,6 @@
 {
   "name": "@local/project-readonly-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "在 DSH 左侧 MCP 连接器下方管理项目只读共享，为 MCP 客户端生成限定范围的 URL 和凭证",
