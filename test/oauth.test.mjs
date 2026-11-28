@@ -144,11 +144,17 @@ test('authorize rejects missing S256, invalid resource, scope and nonexact redir
   assert.equal((await fetch(f.origin + '/oauth/authorize?' + values)).status, 400);
 });
 
-test('authorization requires the project credential and transaction is single use', async t => {
+test('authorization requires the project credential, permits correction and finalizes only once', async t => {
   const f = await fixture(t); const client = await register(f, 'none');
-  for (const credential of ['', f.b.token, random()]) { const auth = await consent(f, client); assert.equal((await approve(f, auth, credential)).status, 403); assert.equal((await approve(f, auth)).status, 400); }
+  for (const credential of ['', f.b.token, random()]) {
+    const auth = await consent(f, client), rejected = await approve(f, auth, credential);
+    assert.equal(rejected.status, 403); assert.match((await rejected.json()).error_description, /credential/i);
+    assert.equal((await approve(f, auth)).status, 302);
+    assert.equal((await approve(f, auth)).status, 400);
+  }
   const auth = await consent(f, client); const res = await approve(f, auth); assert.equal(res.status, 302); assert.equal((await approve(f, auth)).status, 400);
   const deny = await consent(f, client); const denied = await approve(f, deny, '', { decision: 'deny' }); assert.equal(denied.status, 302);
+  assert.equal((await approve(f, deny, '', { decision: 'deny' })).status, 400);
   const redirect = new URL(denied.headers.get('location')); assert.equal(redirect.searchParams.get('iss'), f.origin + '/oauth'); assert.equal(redirect.searchParams.get('error'), 'access_denied'); assert.equal(redirect.searchParams.get('state'), deny.values.state); assert.equal(redirect.searchParams.has('code'), false);
 });
 
@@ -210,7 +216,9 @@ test('expired consent, authorization codes, access tokens and grants are rejecte
   const auth = await consent(f, client); const code = await codeFor(f, client); const tokens = await issued(f, client);
   const clock = t.mock.method(Date, 'now', () => now + 61_000);
   assert.equal((await exchange(f, client, code)).body.error, 'invalid_grant');
-  clock.mock.mockImplementation(() => now + 601_000); assert.equal((await approve(f, auth)).status, 400);
+  clock.mock.mockImplementation(() => now + 601_000);
+  const expired = await approve(f, auth); assert.equal(expired.status, 400);
+  assert.match((await expired.json()).error_description, /restart authorization.*client/i);
   clock.mock.mockImplementation(() => now + 3_601_000); assert.equal((await mcp(f, tokens.access_token)).status, 401);
   clock.mock.mockImplementation(() => now + 86_401_000); assert.equal((await token(f, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: f.resource })).body.error, 'invalid_grant');
 });
@@ -231,4 +239,78 @@ test('consent prevents CSRF and escapes untrusted client/project names', async t
   assert.equal(allowed.status, 302); assert.equal(allowed.headers.get('referrer-policy'), 'no-referrer');
   const nullOriginAuth = await consent(f, client);
   assert.equal((await approve(f, nullOriginAuth, f.a.token, {}, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' })).status, 302);
+});
+
+test('consent errors explain stale pages and preserve a transaction after a malformed decision', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' }); const client = await register(f, 'none');
+  const auth = await consent(f, client);
+  const malformed = await approve(f, auth, f.a.token, { decision: '' });
+  assert.equal(malformed.status, 400); assert.match((await malformed.json()).error_description, /decision/i);
+  const allowed = await approve(f, auth); assert.equal(allowed.status, 302);
+  const replay = await approve(f, auth); assert.equal(replay.status, 400);
+  assert.match((await replay.json()).error_description, /restart authorization.*client/i);
+  const stale = await consent(f, client); await f.stop(); await f.start();
+  const restarted = await approve(f, stale); assert.equal(restarted.status, 400);
+  const error = await restarted.json(); assert.equal(error.error, 'invalid_request');
+  assert.match(error.error_description, /restart authorization.*client/i);
+  const serialized = JSON.stringify(error);
+  for (const secret of [f.a.token, stale.transaction, stale.values.state]) assert.equal(serialized.includes(secret), false);
+  const wrongMethod = await fetch(f.origin + '/oauth/approve');
+  assert.equal(wrongMethod.status, 405); assert.equal(wrongMethod.headers.get('allow'), 'POST');
+  assert.match((await wrongMethod.json()).error_description, /POST.*restart authorization/i);
+});
+
+test('callback retains registered query parameters and echoes opaque state for allow and deny', async t => {
+  const f = await fixture(t);
+  const redirect_uri = callback + '?tenant=a%2Bb&locale=zh-CN';
+  const client = await register(f, 'none', { redirect_uris: [redirect_uri] });
+  for (const state of [undefined, '', '中文 + & = / %20 🚀']) for (const decision of ['allow', 'deny']) {
+    const request = authorizationParams(f, client, { redirect_uri });
+    if (state === undefined) delete request.values.state; else request.values.state = state;
+    const consentResponse = await fetch(f.origin + '/oauth/authorize?' + new URLSearchParams(request.values));
+    const html = await consentResponse.text(); assert.equal(consentResponse.status, 200);
+    const transaction = /name="transaction" value="([A-Za-z0-9_-]{43})"/.exec(html)?.[1]; assert.ok(transaction);
+    const response = await approve(f, { transaction }, f.a.token, { decision }); assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location'));
+    assert.equal(location.origin + location.pathname, callback);
+    assert.equal(location.searchParams.get('tenant'), 'a+b'); assert.equal(location.searchParams.get('locale'), 'zh-CN');
+    assert.equal(location.searchParams.has('state'), state !== undefined);
+    if (state !== undefined) assert.equal(location.searchParams.get('state'), state);
+    assert.equal(location.searchParams.get('iss'), f.origin + '/oauth');
+    assert.equal(location.searchParams.has('code'), decision === 'allow');
+    assert.equal(location.searchParams.has('error'), decision === 'deny');
+  }
+});
+
+test('token requests can omit resource while retaining the single project binding', async t => {
+  const f = await fixture(t);
+  for (const method of ['none', 'client_secret_basic', 'client_secret_post']) {
+    const client = await register(f, method), code = await codeFor(f, client);
+    const values = { grant_type: 'authorization_code', code: code.code, code_verifier: code.verifier, redirect_uri: callback };
+    const result = await token(f, client, values); assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal((await mcp(f, result.body.access_token)).status, 200);
+    assert.equal((await mcp(f, result.body.access_token, f.b.id)).status, 401);
+    const refresh = await token(f, client, { grant_type: 'refresh_token', refresh_token: result.body.refresh_token });
+    assert.equal(refresh.status, 200);
+    assert.equal((await mcp(f, refresh.body.access_token)).status, 200);
+    assert.equal((await mcp(f, refresh.body.access_token, f.b.id)).status, 401);
+    assert.equal((await token(f, client, values)).body.error, 'invalid_grant');
+  }
+});
+
+test('token parameter errors name the missing field without consuming a valid code', async t => {
+  const f = await fixture(t); const client = await register(f, 'none'), code = await codeFor(f, client);
+  const values = { grant_type: 'authorization_code', code: code.code, code_verifier: code.verifier, redirect_uri: callback, resource: f.resource };
+  for (const field of ['grant_type', 'code', 'code_verifier', 'redirect_uri']) {
+    const malformed = { ...values }; delete malformed[field];
+    const result = await token(f, client, malformed); assert.equal(result.status, 400);
+    assert.equal(result.body.error, 'invalid_request'); assert.ok(result.body.error_description.includes(field));
+    const serialized = JSON.stringify(result.body);
+    for (const secret of [code.code, code.verifier, f.a.token]) assert.equal(serialized.includes(secret), false);
+  }
+  assert.equal((await token(f, client, values)).status, 200);
+  const wrongType = await fetch(f.origin + '/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
+  assert.equal(wrongType.status, 415); assert.match((await wrongType.json()).error_description, /application\/x-www-form-urlencoded/);
+  const duplicate = await form(f, '/oauth/token', [...Object.entries({ client_id: client.client_id, ...values }), ['code', code.code]]);
+  assert.equal(duplicate.status, 400); assert.match((await duplicate.json()).error_description, /once/i);
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createGrant, getGrant, listGrants, revokeGrant, validateProjectRoot } from './store.mjs';
 import { listDirectory, openScoped } from './files.mjs';
-import { CURRENT_VERSION, checkVersion } from './version.mjs';
+import { getCurrentVersion, checkVersion } from './version.mjs';
 
 export const MCP_PATH = '/project-readonly/mcp';
 const HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -57,7 +57,7 @@ export class ProjectReadonlyAdmin {
     return this.status();
   }
   async status() {
-    return { version: CURRENT_VERSION, geminiWeb: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:') }, publicOrigin: this.publicOrigin, effectiveOrigin: this.origin, mcpPath: MCP_PATH,
+    return { version: await getCurrentVersion(), geminiWeb: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:') }, publicOrigin: this.publicOrigin, effectiveOrigin: this.origin, mcpPath: MCP_PATH,
       transport: 'streamable-http', security: this.origin.startsWith('https:') ? 'https' : 'http', workspaces: await this.workspaceOptions(),
       chatgpt: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:'), retrievalTools: ['search', 'fetch'] },
       capabilities: ['get_project_overview', 'list_directory', 'find_files', 'search_text', 'read_file', 'search', 'fetch'] };

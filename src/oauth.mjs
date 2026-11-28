@@ -8,16 +8,19 @@ const digest = value => createHash('sha256').update(value).digest('base64url');
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SCOPE = 'project:read';
 const live = grant => grant && Date.parse(grant.expiresAt) > Date.now();
-class OAuthError extends Error { constructor(code, status = 400) { super(code); this.status = status; } }
+class OAuthError extends Error { constructor(code, status = 400, description) { super(code); this.status = status; this.description = description; } }
+function required(params, names) {
+  for (const name of names) if (!params[name]) throw new OAuthError('invalid_request', 400, 'Missing required OAuth parameter: ' + name + '.');
+}
 function reply(res, value, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Pragma: 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value));
 }
 async function body(req, json = false) {
-  if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith(json ? 'application/json' : 'application/x-www-form-urlencoded')) throw new OAuthError('invalid_request', 415);
-  let text = ''; for await (const part of req) { text += part; if (Buffer.byteLength(text) > 16384) throw new OAuthError('invalid_request', 413); }
-  if (json) { try { return JSON.parse(text); } catch { throw new OAuthError('invalid_request'); } }
+  if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith(json ? 'application/json' : 'application/x-www-form-urlencoded')) throw new OAuthError('invalid_request', 415, 'Expected Content-Type: ' + (json ? 'application/json' : 'application/x-www-form-urlencoded') + '.');
+  let text = ''; for await (const part of req) { text += part; if (Buffer.byteLength(text) > 16384) throw new OAuthError('invalid_request', 413, 'OAuth request body exceeds 16384 bytes.'); }
+  if (json) { try { return JSON.parse(text); } catch { throw new OAuthError('invalid_request', 400, 'Request body must be valid JSON.'); } }
   const params = new URLSearchParams(text);
-  if ([...params.keys()].some(key => params.getAll(key).length !== 1)) throw new OAuthError('invalid_request');
+  if ([...params.keys()].some(key => params.getAll(key).length !== 1)) throw new OAuthError('invalid_request', 400, 'Each OAuth form parameter must occur exactly once.');
   return Object.fromEntries(params);
 }
 function redirectUri(value) {
@@ -68,7 +71,9 @@ export class ProjectOAuth {
   matches(raw) { const p = raw.split('?')[0]; return p === this.oauthPath || p.startsWith(this.oauthPath + '/') || p.startsWith('/.well-known/oauth-protected-resource' + this.mcpPath + '/') || this.discoveryPaths().includes(p); }
   async handle(req, res) {
     const run = this.queue.then(() => this.dispatch(req, res)); this.queue = run.catch(() => {});
-    try { await run; } catch (error) { if (!res.headersSent) reply(res, { error: error instanceof OAuthError ? error.message : 'server_error' }, error instanceof OAuthError ? error.status : 500); }
+    try { await run; } catch (error) {
+      if (!res.headersSent) reply(res, { error: error instanceof OAuthError ? error.message : 'server_error', ...(error instanceof OAuthError && error.description ? { error_description: error.description } : {}) }, error instanceof OAuthError ? error.status : 500);
+    }
   }
   async dispatch(req, res) {
     this.clean(); const url = new URL(req.url, this.origin()), pth = url.pathname, now = Date.now();
@@ -100,10 +105,13 @@ export class ProjectOAuth {
       return reply(res, { client_id, ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}), client_id_issued_at: Math.floor(now / 1000), client_name: name, redirect_uris: input.redirect_uris, token_endpoint_auth_method: method, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }, 201);
     }
     if (req.method === 'GET' && pth === this.oauthPath + '/authorize') {
-      if ([...url.searchParams.keys()].some(k => url.searchParams.getAll(k).length !== 1)) throw new OAuthError('invalid_request');
+      if ([...url.searchParams.keys()].some(k => url.searchParams.getAll(k).length !== 1)) throw new OAuthError('invalid_request', 400, 'Each OAuth authorization parameter must occur exactly once.');
       const p = Object.fromEntries(url.searchParams), client = this.clients.get(p.client_id);
       if (!client || !client.redirect_uris.includes(p.redirect_uri)) throw new OAuthError('invalid_client');
-      if (p.response_type !== 'code' || p.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(p.code_challenge ?? '') || (p.scope && p.scope !== SCOPE) || (p.state?.length ?? 0) > 2048) throw new OAuthError('invalid_request');
+      if (p.response_type !== 'code') throw new OAuthError('invalid_request', 400, 'response_type must be code.');
+      if (p.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(p.code_challenge ?? '')) throw new OAuthError('invalid_request', 400, 'A valid PKCE code_challenge with code_challenge_method=S256 is required.');
+      if (p.scope && p.scope !== SCOPE) throw new OAuthError('invalid_request', 400, 'scope must be project:read.');
+      if ((p.state?.length ?? 0) > 2048) throw new OAuthError('invalid_request', 400, 'state exceeds 2048 characters.');
       const resourcePrefix = this.origin() + this.mcpPath + '/';
       if (!p.resource?.startsWith(resourcePrefix) || !/^[A-Za-z0-9_-]{43}$/.test(p.resource.slice(resourcePrefix.length))) throw new OAuthError('invalid_target');
       const id = p.resource.slice(resourcePrefix.length), grant = await getGrant(this.stateDir, id);
@@ -118,20 +126,25 @@ export class ProjectOAuth {
       const originOk = !req.headers.origin || req.headers.origin === this.origin() || (req.headers.origin === 'null' && req.headers['sec-fetch-site'] === 'same-origin');
       const siteOk = !req.headers['sec-fetch-site'] || req.headers['sec-fetch-site'] === 'same-origin' || req.headers['sec-fetch-site'] === 'none';
       if (!originOk || !siteOk) throw new OAuthError('access_denied', 403);
-      const p = await body(req), key = digest(p.transaction ?? ''), transaction = this.pending.get(key); this.pending.delete(key);
-      if (!transaction || transaction.expires <= now || transaction.resource !== this.resource(transaction.id)) throw new OAuthError('invalid_request');
+      const p = await body(req); required(p, ['transaction', 'decision']);
+      if (!['allow', 'deny'].includes(p.decision)) throw new OAuthError('invalid_request', 400, 'decision must be allow or deny.');
+      const key = digest(p.transaction), transaction = this.pending.get(key);
+      if (!transaction || transaction.expires <= now) throw new OAuthError('invalid_request', 400, 'Consent is no longer available (expired, already submitted, or server restarted). Restart authorization from the client.');
+      if (transaction.resource !== this.resource(transaction.id)) throw new OAuthError('invalid_request', 400, 'The project address changed. Restart authorization from the client.');
       const target = new URL(transaction.redirect_uri);
       target.searchParams.set('iss', this.issuer);
       if (transaction.state !== undefined) target.searchParams.set('state', transaction.state);
       if (p.decision === 'deny') target.searchParams.set('error', 'access_denied');
       else {
-        if (p.decision !== 'allow' || !await authenticate(this.stateDir, transaction.id, p.credential ?? '')) throw new OAuthError('access_denied', 403);
+        if (!await authenticate(this.stateDir, transaction.id, p.credential ?? '')) throw new OAuthError('access_denied', 403, 'The project credential is invalid or its grant has expired. Correct the credential and resubmit the consent form.');
         const code = random(); this.codes.set(digest(code), { ...transaction, expires: now + 60000 }); target.searchParams.set('code', code);
       }
+      // Failed credentials must not invalidate the form; successful allow/deny remains single use.
+      this.pending.delete(key);
       res.writeHead(302, { Location: target.href, 'Cache-Control': 'no-store' }); res.end(); return;
     }
     if (req.method === 'POST' && pth === this.oauthPath + '/token') {
-      const p = await body(req); let record;
+      const p = await body(req); required(p, ['grant_type']); let record;
       let basic = false;
       if (req.headers.authorization) {
         const match = /^Basic ([A-Za-z0-9+/=]+)$/.exec(req.headers.authorization);
@@ -143,13 +156,16 @@ export class ProjectOAuth {
       const client = this.clients.get(p.client_id);
       if (!client || (client.method === 'none' ? basic || p.client_secret !== undefined : (basic !== (client.method === 'client_secret_basic') || !p.client_secret || digest(p.client_secret) !== client.secretHash))) throw new OAuthError('invalid_client', 401);
       if (p.grant_type === 'authorization_code') {
-        const key = digest(p.code ?? ''); record = this.codes.get(key); this.codes.delete(key);
+        required(p, ['code', 'redirect_uri', 'code_verifier']);
+        const key = digest(p.code); record = this.codes.get(key); this.codes.delete(key);
         if (!record || record.expires <= now || record.client_id !== p.client_id || record.redirect_uri !== p.redirect_uri || !/^[A-Za-z0-9._~-]{43,128}$/.test(p.code_verifier ?? '') || digest(p.code_verifier) !== record.code_challenge) throw new OAuthError('invalid_grant');
       } else if (p.grant_type === 'refresh_token') {
-        const key = digest(p.refresh_token ?? ''); record = this.refresh.get(key);
+        required(p, ['refresh_token']);
+        const key = digest(p.refresh_token); record = this.refresh.get(key);
         if (!record || record.expires <= now || record.client_id !== p.client_id) throw new OAuthError('invalid_grant');
       } else throw new OAuthError('unsupported_grant_type');
-      if (record.resource !== this.resource(record.id) || p.resource !== record.resource || (p.scope !== undefined && p.scope !== SCOPE)) throw new OAuthError('invalid_target');
+      // This grant has exactly one resource; omission cannot broaden its audience.
+      if (record.resource !== this.resource(record.id) || (p.resource !== undefined && p.resource !== record.resource) || (p.scope !== undefined && p.scope !== SCOPE)) throw new OAuthError('invalid_target', 400, 'resource and scope must match the authorized project.');
       const grant = await getGrant(this.stateDir, record.id);
       if (!live(grant)) throw new OAuthError('invalid_grant');
       if (this.access.size >= 5000 || this.refresh.size >= 5000) throw new OAuthError('temporarily_unavailable', 503);
@@ -159,6 +175,10 @@ export class ProjectOAuth {
       this.access.set(digest(access_token), { ...binding, expires }); this.refresh.set(digest(refresh_token), { ...binding, expires: Date.parse(grant.expiresAt) }); await this.save();
       return reply(res, { access_token, token_type: 'Bearer', expires_in: Math.max(1, Math.floor((expires - now) / 1000)), refresh_token, scope: SCOPE });
     }
-    throw new OAuthError('invalid_request', 404);
+    if (['/approve', '/token', '/register'].some(suffix => pth === this.oauthPath + suffix)) {
+      res.setHeader('Allow', 'POST');
+      throw new OAuthError('invalid_request', 405, 'This endpoint requires POST. For consent, restart authorization from the client instead of refreshing the submitted form.');
+    }
+    throw new OAuthError('invalid_request', 404, 'Unknown OAuth endpoint. Use the endpoints advertised in OAuth metadata.');
   }
 }
