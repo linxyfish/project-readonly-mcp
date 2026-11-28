@@ -1,0 +1,228 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { randomBytes, createHash } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import { startServer } from '../src/server.mjs';
+import { createGrant, revokeGrant } from '../src/store.mjs';
+
+const callback = 'https://oauth-redirect.googleusercontent.com/r/oauth-test';
+const random = () => randomBytes(32).toString('base64url');
+const challenge = verifier => createHash('sha256').update(verifier).digest('base64url');
+async function fixture(t, options = {}) {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'readonly-oauth-test-'));
+  const stateDir = path.join(base, 'state'), root = path.join(base, 'project');
+  await mkdir(root); await writeFile(path.join(root, 'hello.txt'), 'read-only fixture');
+  const a = await createGrant({ stateDir, root, name: options.name ?? 'Project A' });
+  const b = await createGrant({ stateDir, root, name: 'Project B' });
+  let server;
+  const f = { base, stateDir, root, a, b, publicOrigin: options.publicOrigin };
+  f.stop = async () => { if (!server) return; const old = server; server = undefined; old.closeAllConnections(); await new Promise(resolve => old.close(resolve)); };
+  f.start = async () => { server = await startServer({ stateDir, port: 0, publicOrigin: f.publicOrigin, audit: () => {} }); f.origin = 'http://127.0.0.1:' + server.address().port; f.resource = (f.publicOrigin ?? f.origin) + '/mcp/' + a.id; };
+  t.after(async () => { await f.stop(); assert.ok(base.startsWith(path.join(os.tmpdir(), 'readonly-oauth-test-'))); await rm(base, { recursive: true, force: true }); });
+  await f.start(); return f;
+}
+async function form(f, endpoint, values, headers = {}) {
+  return fetch(f.origin + endpoint, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(values) });
+}
+async function register(f, method, extra = {}) {
+  const input = { redirect_uris: [callback], client_name: 'OAuth test', ...extra };
+  if (method !== undefined) input.token_endpoint_auth_method = method;
+  const res = await fetch(f.origin + '/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  assert.equal(res.status, 201, await res.clone().text());
+  return res.json();
+}
+function authorizationParams(f, client, overrides = {}) {
+  const verifier = random();
+  return { verifier, values: { client_id: client.client_id, redirect_uri: callback, response_type: 'code', scope: 'project:read', state: 'state + & = /', resource: f.resource, code_challenge: challenge(verifier), code_challenge_method: 'S256', ...overrides } };
+}
+async function consent(f, client, overrides = {}) {
+  const auth = authorizationParams(f, client, overrides);
+  const res = await fetch(f.origin + '/oauth/authorize?' + new URLSearchParams(auth.values), { redirect: 'manual' });
+  const html = await res.text(); assert.equal(res.status, 200, html);
+  const transaction = /name="transaction" value="([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
+  assert.ok(transaction, 'consent page contains a random transaction');
+  return { ...auth, transaction, html, headers: res.headers };
+}
+async function approve(f, auth, credential = f.a.token, extra = {}, headers = {}) {
+  return form(f, '/oauth/approve', { transaction: auth.transaction, decision: 'allow', credential, ...extra }, headers);
+}
+async function codeFor(f, client) {
+  const auth = await consent(f, client); const res = await approve(f, auth);
+  assert.equal(res.status, 302, await res.clone().text());
+  const location = new URL(res.headers.get('location'));
+  assert.equal(location.origin + location.pathname, callback); assert.equal(location.searchParams.get('state'), auth.values.state);
+  assert.ok(location.searchParams.get('code'));
+  assert.equal(location.searchParams.get('iss'), (f.publicOrigin ?? f.origin) + '/oauth');
+  return { ...auth, code: location.searchParams.get('code') };
+}
+function credentials(client, method = client.token_endpoint_auth_method) {
+  if (method === 'client_secret_basic') return { fields: {}, headers: { Authorization: 'Basic ' + Buffer.from(encodeURIComponent(client.client_id) + ':' + encodeURIComponent(client.client_secret)).toString('base64') } };
+  return { fields: { client_id: client.client_id, ...(method === 'client_secret_post' ? { client_secret: client.client_secret } : {}) }, headers: {} };
+}
+async function token(f, client, values, method) {
+  const auth = credentials(client, method);
+  const res = await form(f, '/oauth/token', { ...auth.fields, ...values }, auth.headers);
+  return { status: res.status, body: await res.json(), headers: res.headers };
+}
+async function exchange(f, client, code, overrides = {}) {
+  return token(f, client, { grant_type: 'authorization_code', code: code.code, redirect_uri: callback, code_verifier: code.verifier, resource: f.resource, ...overrides });
+}
+async function issued(f, client) {
+  const result = await exchange(f, client, await codeFor(f, client));
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.match(result.body.access_token, /^[A-Za-z0-9_-]{43}$/); assert.match(result.body.refresh_token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(result.body.token_type, 'Bearer'); assert.equal(result.body.scope, 'project:read');
+  assert.ok(result.body.expires_in > 0 && result.body.expires_in <= 3600);
+  assert.equal(result.headers.get('cache-control'), 'no-store'); return result.body;
+}
+async function mcp(f, tokenValue, id = f.a.id, method = 'initialize', params = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'oauth-test', version: '1' } }) {
+  const res = await fetch(f.origin + '/mcp/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(tokenValue ? { Authorization: 'Bearer ' + tokenValue } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  return { status: res.status, body: await res.json(), headers: res.headers };
+}
+
+test('OAuth metadata advertises S256, auth-code, DCR and Google path aliases', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });
+  const missing = await mcp(f); assert.equal(missing.status, 401);
+  assert.equal(missing.headers.get('www-authenticate'), 'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp/' + f.a.id + '", scope="project:read"');
+  const resource = await (await fetch(f.origin + '/.well-known/oauth-protected-resource/mcp/' + f.a.id)).json();
+  assert.equal(resource.resource, f.resource); assert.deepEqual(resource.authorization_servers, ['https://mcp.example.test/oauth']); assert.deepEqual(resource.bearer_methods_supported, ['header']);
+  const aliases = ['/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/oauth', '/oauth/.well-known/oauth-authorization-server', '/.well-known/openid-configuration', '/.well-known/openid-configuration/oauth', '/oauth/.well-known/openid-configuration'];
+  let previous;
+  for (const alias of aliases) {
+    const response = await fetch(f.origin + alias); assert.equal(response.status, 200, alias);
+    const data = await response.json(); if (previous) assert.deepEqual(data, previous); previous = data;
+    assert.equal(data.issuer, 'https://mcp.example.test/oauth'); assert.equal(data.registration_endpoint, data.issuer + '/register'); assert.equal(data.authorization_endpoint, data.issuer + '/authorize'); assert.equal(data.token_endpoint, data.issuer + '/token');
+    assert.equal(data.authorization_response_iss_parameter_supported, true);
+    assert.deepEqual(data.code_challenge_methods_supported, ['S256']); assert.ok(data.response_types_supported.includes('code')); assert.deepEqual(data.token_endpoint_auth_methods_supported, ['client_secret_basic', 'client_secret_post', 'none']);
+  }
+});
+
+for (const method of [undefined, 'none', 'client_secret_post']) test('DCR and complete authorization using ' + (method ?? 'default basic'), async t => {
+  const f = await fixture(t); const client = await register(f, method);
+  assert.equal(client.token_endpoint_auth_method, method ?? 'client_secret_basic'); assert.deepEqual(client.redirect_uris, [callback]); assert.deepEqual(client.response_types, ['code']);
+  if (method === 'none') assert.equal(client.client_secret, undefined); else { assert.match(client.client_secret, /^[A-Za-z0-9_-]{43}$/); assert.equal(client.client_secret_expires_at, 0); }
+  const tokens = await issued(f, client); const response = await mcp(f, tokens.access_token); assert.equal(response.status, 200); assert.equal(response.body.result.protocolVersion, '2025-11-25');
+  assert.equal((await mcp(f, tokens.access_token, f.a.id, 'tools/list', {})).body.result.tools.length, 7);
+  assert.equal((await mcp(f, tokens.access_token, f.b.id)).status, 401);
+});
+
+test('ChatGPT DCR callback supports search/fetch and issuer-bound consent', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });
+  for (const redirect_uri of ['https://chatgpt.com/connector_platform_oauth_redirect', 'https://chatgpt.com/connector/oauth/example-callback']) {
+    const client = await register(f, 'none', { client_name: 'ChatGPT', redirect_uris: [redirect_uri] });
+    const auth = await consent(f, client, { redirect_uri });
+    const response = await approve(f, auth), location = new URL(response.headers.get('location'));
+    assert.equal(location.origin + location.pathname, redirect_uri);
+    assert.equal(location.searchParams.get('iss'), 'https://mcp.example.test/oauth');
+    const exchanged = await exchange(f, client, { ...auth, code: location.searchParams.get('code') }, { redirect_uri });
+    assert.equal(exchanged.status, 200);
+    const searched = await mcp(f, exchanged.body.access_token, f.a.id, 'tools/call', { name: 'search', arguments: { query: 'fixture' } });
+    assert.equal(searched.body.result.isError, undefined);
+    const result = searched.body.result.structuredContent.results[0]; assert.ok(result);
+    const fetched = await mcp(f, exchanged.body.access_token, f.a.id, 'tools/call', { name: 'fetch', arguments: { id: result.id } });
+    assert.equal(fetched.body.result.structuredContent.text, 'read-only fixture');
+    assert.equal(fetched.body.result.structuredContent.url, result.url);
+    assert.equal((await mcp(f, exchanged.body.access_token, f.b.id)).status, 401);
+  }
+});
+
+test('DCR rejects unsafe redirect URIs and unsupported metadata', async t => {
+  const f = await fixture(t);
+  for (const input of [{ redirect_uris: ['http://remote.example/cb'] }, { redirect_uris: ['https://example.test/cb#fragment'] }, { redirect_uris: ['https://user:password@example.test/cb'] }, { redirect_uris: [] }, { redirect_uris: [callback], token_endpoint_auth_method: 'bogus' }, { redirect_uris: [callback], grant_types: ['password'] }, { redirect_uris: [callback], response_types: ['token'] }]) {
+    const res = await fetch(f.origin + '/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }); assert.equal(res.status, 400); assert.equal(res.headers.get('location'), null);
+  }
+});
+
+test('authorize rejects missing S256, invalid resource, scope and nonexact redirect', async t => {
+  const f = await fixture(t); const client = await register(f, 'none');
+  for (const overrides of [{ code_challenge_method: 'plain' }, { code_challenge: 'invalid' }, { resource: 'https://evil.test/mcp/' + f.a.id }, { resource: f.resource + '/' }, { scope: 'project:write' }, { redirect_uri: callback + '/extra' }]) {
+    const auth = authorizationParams(f, client, overrides); const res = await fetch(f.origin + '/oauth/authorize?' + new URLSearchParams(auth.values), { redirect: 'manual' }); assert.equal(res.status, 400); assert.equal(res.headers.get('location'), null);
+  }
+  const values = new URLSearchParams(authorizationParams(f, client).values); values.append('resource', f.resource);
+  assert.equal((await fetch(f.origin + '/oauth/authorize?' + values)).status, 400);
+});
+
+test('authorization requires the project credential and transaction is single use', async t => {
+  const f = await fixture(t); const client = await register(f, 'none');
+  for (const credential of ['', f.b.token, random()]) { const auth = await consent(f, client); assert.equal((await approve(f, auth, credential)).status, 403); assert.equal((await approve(f, auth)).status, 400); }
+  const auth = await consent(f, client); const res = await approve(f, auth); assert.equal(res.status, 302); assert.equal((await approve(f, auth)).status, 400);
+  const deny = await consent(f, client); const denied = await approve(f, deny, '', { decision: 'deny' }); assert.equal(denied.status, 302);
+  const redirect = new URL(denied.headers.get('location')); assert.equal(redirect.searchParams.get('iss'), f.origin + '/oauth'); assert.equal(redirect.searchParams.get('error'), 'access_denied'); assert.equal(redirect.searchParams.get('state'), deny.values.state); assert.equal(redirect.searchParams.has('code'), false);
+});
+
+test('PKCE, resource and redirect binding failures never issue tokens; codes cannot replay', async t => {
+  const f = await fixture(t); const client = await register(f, 'none');
+  for (const overrides of [{ code_verifier: random() }, { redirect_uri: callback + '?changed=1' }, { resource: f.origin + '/mcp/' + f.b.id }, { resource: '' }, { scope: 'project:write' }]) {
+    const result = await exchange(f, client, await codeFor(f, client), overrides); assert.equal(result.status, 400); assert.equal(result.body.access_token, undefined);
+  }
+  const code = await codeFor(f, client); assert.equal((await exchange(f, client, code)).status, 200); assert.equal((await exchange(f, client, code)).body.error, 'invalid_grant');
+  const code2 = await codeFor(f, client), other = await register(f, 'none'); assert.equal((await exchange(f, other, code2)).body.error, 'invalid_grant');
+});
+
+test('token endpoint enforces each registered client authentication method', async t => {
+  const f = await fixture(t);
+  for (const method of ['client_secret_basic', 'client_secret_post', 'none']) {
+    const client = await register(f, method); const code = await codeFor(f, client);
+    const values = { grant_type: 'authorization_code', code: code.code, code_verifier: code.verifier, redirect_uri: callback, resource: f.resource };
+    const wrong = method === 'client_secret_basic' ? 'client_secret_post' : 'client_secret_basic';
+    const result = await token(f, client, values, wrong); assert.equal(result.status, 401); assert.equal(result.body.error, 'invalid_client');
+    assert.equal((await exchange(f, client, code)).status, 200);
+  }
+});
+
+test('public refresh rotates and confidential refresh remains stable with resource/client binding', async t => {
+  const f = await fixture(t);
+  for (const method of ['none', 'client_secret_basic', 'client_secret_post']) {
+    const client = await register(f, method), tokens = await issued(f, client);
+    const wrongResource = await token(f, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: f.origin + '/mcp/' + f.b.id }); assert.equal(wrongResource.status, 400);
+    // Invalid resource requests must not consume a legitimate refresh credential.
+    const fresh = tokens;
+    const values = { grant_type: 'refresh_token', refresh_token: fresh.refresh_token, resource: f.resource };
+    const refreshed = await token(f, client, values); assert.equal(refreshed.status, 200); assert.notEqual(refreshed.body.access_token, fresh.access_token);
+    if (method === 'none') { assert.notEqual(refreshed.body.refresh_token, fresh.refresh_token); assert.equal((await token(f, client, values)).body.error, 'invalid_grant'); } else { assert.equal(refreshed.body.refresh_token, fresh.refresh_token); assert.equal((await token(f, client, values)).status, 200); }
+    const other = await register(f, method); const crossed = await token(f, other, { ...values, refresh_token: refreshed.body.refresh_token }); assert.equal(crossed.body.error, 'invalid_grant');
+  }
+});
+
+test('OAuth clients and hashed tokens survive restart with a fixed public resource origin', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });
+  const client = await register(f), tokens = await issued(f, client), publicClient = await register(f, 'none'), publicTokens = await issued(f, publicClient);
+  const before = await readFile(path.join(f.stateDir, 'oauth-state.json'), 'utf8');
+  for (const value of [client.client_secret, tokens.access_token, tokens.refresh_token, publicTokens.access_token, f.a.token]) assert.equal(before.includes(value), false);
+  assert.equal((await stat(path.join(f.stateDir, 'oauth-state.json'))).mode & 0o777, 0o600);
+  await f.stop(); await f.start(); assert.equal((await mcp(f, tokens.access_token)).status, 200); assert.equal((await mcp(f, publicTokens.access_token)).status, 200);
+  for (const [c, ts] of [[client, tokens], [publicClient, publicTokens]]) assert.equal((await token(f, c, { grant_type: 'refresh_token', refresh_token: ts.refresh_token, resource: f.resource })).status, 200);
+  assert.equal((await issued(f, client)).scope, 'project:read');
+});
+
+test('revoking the project immediately disables existing OAuth access and refresh tokens', async t => {
+  const f = await fixture(t); const client = await register(f), tokens = await issued(f, client);
+  await revokeGrant(f.stateDir, f.a.id);
+  assert.equal((await mcp(f, tokens.access_token)).status, 401);
+  assert.equal((await token(f, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: f.resource })).body.error, 'invalid_grant');
+  const auth = authorizationParams(f, client); assert.equal((await fetch(f.origin + '/oauth/authorize?' + new URLSearchParams(auth.values))).status, 400);
+});
+
+test('expired consent, authorization codes, access tokens and grants are rejected without sleeps', async t => {
+  const f = await fixture(t); const client = await register(f, 'none'); const now = Date.now();
+  const auth = await consent(f, client); const code = await codeFor(f, client); const tokens = await issued(f, client);
+  const clock = t.mock.method(Date, 'now', () => now + 61_000);
+  assert.equal((await exchange(f, client, code)).body.error, 'invalid_grant');
+  clock.mock.mockImplementation(() => now + 601_000); assert.equal((await approve(f, auth)).status, 400);
+  clock.mock.mockImplementation(() => now + 3_601_000); assert.equal((await mcp(f, tokens.access_token)).status, 401);
+  clock.mock.mockImplementation(() => now + 86_401_000); assert.equal((await token(f, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: f.resource })).body.error, 'invalid_grant');
+});
+
+test('consent prevents CSRF and escapes untrusted client/project names', async t => {
+  const payload = '<script>alert("x")</script><img src=x onerror=alert(1)>';
+  const f = await fixture(t, { name: payload }); const client = await register(f, 'none', { client_name: payload });
+  const auth = await consent(f, client);
+  assert.equal(auth.html.includes(payload), false); assert.ok(auth.html.includes('&lt;script&gt;')); assert.equal(auth.html.includes('<script>'), false);
+  assert.match(auth.headers.get('content-security-policy'), /form-action 'self'/); assert.match(auth.headers.get('content-security-policy'), /frame-ancestors 'none'/); assert.equal(auth.headers.get('x-frame-options'), 'DENY'); assert.equal(auth.headers.get('referrer-policy'), 'no-referrer'); assert.equal(auth.html.includes(f.a.token), false);
+  assert.equal((await approve(f, auth, f.a.token, {}, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await approve(f, auth, f.a.token, {}, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await form(f, '/oauth/approve', { transaction: random(), credential: f.a.token, decision: 'allow' })).status, 400);
+  assert.equal((await approve(f, auth, f.a.token, {}, { Origin: f.origin })).status, 302);
+});

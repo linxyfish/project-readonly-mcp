@@ -1,0 +1,15 @@
+node_modules/
+coverage/
+*.log
+*.tgz
+*.tar.gz
+.DS_Store
+.env
+.env.*
+!.env.example
+.project-readonly-mcp-state/
+.project-readonly-mcp-connections/
+state/
+connections/
+*.connection.json
+.gemini/

@@ -1,0 +1,57 @@
+{
+  "name": "@local/project-readonly-mcp",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "在 DSH 左侧 MCP 连接器下方管理项目只读共享，为 MCP 客户端生成限定范围的 URL 和凭证",
+  "bin": {
+    "project-readonly-mcp": "bin/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node bin/cli.mjs serve",
+    "check": "node scripts/check.mjs",
+    "verify:native": "node scripts/verify-native.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "locale/",
+    "icon.svg",
+    "README.md",
+    "scripts/",
+    "demo/",
+    "test/",
+    "LICENSE",
+    "index.js",
+    "client.js",
+    "cordis.patch.yml"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
