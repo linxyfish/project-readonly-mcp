@@ -24,9 +24,10 @@ async function body(req, json = false) {
   return Object.fromEntries(params);
 }
 function redirectUri(value) {
-  try { const u = new URL(value); return typeof value === 'string' && value.length <= 2048 && !u.username && !u.password && !u.hash && (u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname))); } catch { return false; }
+  try { const u = new URL(value); return typeof value === 'string' && value.length <= 2048 && !u.username && !u.password && !u.hash && !/[;'"\s]/.test(u.origin) && (u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname))); } catch { return false; }
 }
-// OAuth tokens are hashed at rest; short-lived consent transactions/codes stay in memory.
+// OAuth credentials, consent transaction IDs and authorization codes are hashed at rest.
+// Persist short-lived state so a plugin reload cannot strand an open consent page.
 export class ProjectOAuth {
   constructor({ stateDir, origin, mcpPath = '/project-readonly/mcp', oauthPath = '/project-readonly/oauth' }) {
     this.stateDir = path.resolve(stateDir); this.origin = origin; this.mcpPath = mcpPath; this.oauthPath = oauthPath;
@@ -48,7 +49,11 @@ export class ProjectOAuth {
       if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid() || (st.mode & 0o077) || st.size > 8 * 1024 * 1024) throw new Error('INVALID_OAUTH_STATE');
       const data = JSON.parse(await file.readFile('utf8'));
       if (data.version !== 1 || !['clients', 'access', 'refresh'].every(key => Array.isArray(data[key]))) throw new Error('INVALID_OAUTH_STATE');
-      for (const key of ['clients', 'access', 'refresh']) this[key] = new Map(data[key]); this.clean();
+      for (const key of ['clients', 'access', 'refresh', 'pending', 'codes']) {
+        if (data[key] !== undefined && !Array.isArray(data[key])) throw new Error('INVALID_OAUTH_STATE');
+        this[key] = new Map(data[key] ?? []);
+      }
+      this.clean();
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     finally { await file?.close(); await root.close(); }
   }
@@ -57,7 +62,7 @@ export class ProjectOAuth {
     const root = await this.stateRoot(), name = 'oauth-' + randomUUID() + '.tmp'; let file;
     try {
       file = await open('/proc/self/fd/' + root.fd + '/' + name, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
-      await file.writeFile(JSON.stringify({ version: 1, clients: [...this.clients], access: [...this.access], refresh: [...this.refresh] })); await file.sync(); await file.close(); file = undefined;
+      await file.writeFile(JSON.stringify({ version: 1, clients: [...this.clients], access: [...this.access], refresh: [...this.refresh], pending: [...this.pending], codes: [...this.codes] })); await file.sync(); await file.close(); file = undefined;
       await rename('/proc/self/fd/' + root.fd + '/' + name, '/proc/self/fd/' + root.fd + '/oauth-state.json');
     } finally { await file?.close(); await unlink('/proc/self/fd/' + root.fd + '/' + name).catch(() => {}); await root.close(); }
   }
@@ -107,7 +112,7 @@ export class ProjectOAuth {
     if (req.method === 'GET' && pth === this.oauthPath + '/authorize') {
       if ([...url.searchParams.keys()].some(k => url.searchParams.getAll(k).length !== 1)) throw new OAuthError('invalid_request', 400, 'Each OAuth authorization parameter must occur exactly once.');
       const p = Object.fromEntries(url.searchParams), client = this.clients.get(p.client_id);
-      if (!client || !client.redirect_uris.includes(p.redirect_uri)) throw new OAuthError('invalid_client');
+      if (!client || !client.redirect_uris.includes(p.redirect_uri) || !redirectUri(p.redirect_uri)) throw new OAuthError('invalid_client');
       if (p.response_type !== 'code') throw new OAuthError('invalid_request', 400, 'response_type must be code.');
       if (p.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(p.code_challenge ?? '')) throw new OAuthError('invalid_request', 400, 'A valid PKCE code_challenge with code_challenge_method=S256 is required.');
       if (p.scope && p.scope !== SCOPE) throw new OAuthError('invalid_request', 400, 'scope must be project:read.');
@@ -117,9 +122,13 @@ export class ProjectOAuth {
       const id = p.resource.slice(resourcePrefix.length), grant = await getGrant(this.stateDir, id);
       if (!live(grant)) throw new OAuthError('access_denied');
       if (this.pending.size >= 1000 || this.codes.size >= 1000) throw new OAuthError('temporarily_unavailable', 503);
-      const transaction = random(); this.pending.set(digest(transaction), { ...p, id, expires: now + 600000 });
+      const transaction = random();
+      const authorization = Object.fromEntries(['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'resource', 'code_challenge', 'code_challenge_method'].map(key => [key, p[key]]));
+      this.pending.set(digest(transaction), { ...authorization, id, expires: now + 600000 }); await this.save();
       const callback = new URL(p.redirect_uri);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" });
+      // Chromium also checks form-action on the redirect after POST /approve.
+      // Permit only this registered callback origin, or a successful consent gets stranded.
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' " + callback.origin + "; frame-ancestors 'none'; base-uri 'none'" });
       res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权只读访问 · DSH</title><style>:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:32px 20px;line-height:1.65}main{max-width:560px;margin:32px auto}h1{font-size:24px}p,li{overflow-wrap:anywhere}label{display:block;margin-top:24px}input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;margin-top:8px;border:1px solid #888;border-radius:8px;min-height:48px}button{cursor:pointer;background:#245c43;color:white;border:0}small{display:block;margin-top:16px}code{overflow-wrap:anywhere}</style><main><h1>允许读取项目 / Allow read-only access</h1><p><strong>' + escape(client.name) + '</strong> 请求连接 <strong>' + escape(grant.name) + '</strong>。</p><p>返回客户端 / Return to: <code>' + escape(callback.origin + callback.pathname) + '</code></p><p>仅允许浏览、搜索和读取以下范围：</p><ul>' + grant.allow.map(p => '<li><code>' + escape(p) + '</code></li>').join('') + '</ul><p>授权到期：' + escape(grant.expiresAt) + '</p><form method="post" action="' + this.oauthPath + '/approve"><input type="hidden" name="transaction" value="' + transaction + '"><label>粘贴本项目的访问凭证 / Project credential<input type="password" name="credential" required autocomplete="off" maxlength="43" minlength="43"></label><button name="decision" value="allow">授权此客户端读取 / Allow read-only access</button><button name="decision" value="deny" formnovalidate>取消 / Cancel</button></form><small>凭证来自 DSH「项目只读共享」。可在 DSH 随时撤销。请核对客户端与返回地址。</small></main></html>'); return;
     }
     if (req.method === 'POST' && pth === this.oauthPath + '/approve') {
@@ -129,7 +138,7 @@ export class ProjectOAuth {
       const p = await body(req); required(p, ['transaction', 'decision']);
       if (!['allow', 'deny'].includes(p.decision)) throw new OAuthError('invalid_request', 400, 'decision must be allow or deny.');
       const key = digest(p.transaction), transaction = this.pending.get(key);
-      if (!transaction || transaction.expires <= now) throw new OAuthError('invalid_request', 400, 'Consent is no longer available (expired, already submitted, or server restarted). Restart authorization from the client.');
+      if (!transaction || transaction.expires <= now) throw new OAuthError('invalid_request', 400, 'Consent is no longer available (expired or already submitted). Restart authorization from the client.');
       if (transaction.resource !== this.resource(transaction.id)) throw new OAuthError('invalid_request', 400, 'The project address changed. Restart authorization from the client.');
       const target = new URL(transaction.redirect_uri);
       target.searchParams.set('iss', this.issuer);
@@ -140,7 +149,7 @@ export class ProjectOAuth {
         const code = random(); this.codes.set(digest(code), { ...transaction, expires: now + 60000 }); target.searchParams.set('code', code);
       }
       // Failed credentials must not invalidate the form; successful allow/deny remains single use.
-      this.pending.delete(key);
+      this.pending.delete(key); await this.save();
       res.writeHead(302, { Location: target.href, 'Cache-Control': 'no-store' }); res.end(); return;
     }
     if (req.method === 'POST' && pth === this.oauthPath + '/token') {
@@ -157,7 +166,8 @@ export class ProjectOAuth {
       if (!client || (client.method === 'none' ? basic || p.client_secret !== undefined : (basic !== (client.method === 'client_secret_basic') || !p.client_secret || digest(p.client_secret) !== client.secretHash))) throw new OAuthError('invalid_client', 401);
       if (p.grant_type === 'authorization_code') {
         required(p, ['code', 'redirect_uri', 'code_verifier']);
-        const key = digest(p.code); record = this.codes.get(key); this.codes.delete(key);
+        const key = digest(p.code); record = this.codes.get(key);
+        if (record) { this.codes.delete(key); await this.save(); }
         if (!record || record.expires <= now || record.client_id !== p.client_id || record.redirect_uri !== p.redirect_uri || !/^[A-Za-z0-9._~-]{43,128}$/.test(p.code_verifier ?? '') || digest(p.code_verifier) !== record.code_challenge) throw new OAuthError('invalid_grant');
       } else if (p.grant_type === 'refresh_token') {
         required(p, ['refresh_token']);

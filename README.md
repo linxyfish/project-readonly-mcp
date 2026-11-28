@@ -72,6 +72,10 @@ npm test
 4. 点击下一步进入 DSH 授权页，核对客户端、返回地址、项目、范围，粘贴刚才的项目凭证并授权。项目凭证只提交到 DSH；Gemini 获取另行签发的 OAuth token。
 5. 连接后可用 @ 选中应用，要求列出目录或读取已授权文件。旧连接可“重新生成连接”后重新关联；这会撤销旧 URL 和 OAuth 访问。
 
+授权页的浏览器安全策略允许当前登记的客户端回调域名，避免 Chromium 在授权成功后拦截返回 Google / ChatGPT 的跳转。
+
+授权页须在打开后 10 分钟内提交；授权码须在签发后 60 秒内兑换。有效期内的授权页与授权码会保存到私有状态目录，插件重载或服务重启后仍可继续，已提交的授权页和已兑换的授权码仍只能使用一次。升级兼容已有客户端和令牌；旧版本已经丢失的临时授权无法恢复。若出现 `Consent is no longer available`，关闭该页，返回 Gemini 重新发起连接，不要刷新或重复提交 `/oauth/approve`。
+
 账号是否有入口由 Google 控制。[当前帮助](https://support.google.com/gemini?p=lm_custom_connections&hl=en)列出的开放条件包括美国、18 岁以上、个人 Google 账号、开启历史记录及英语。也可依 [开发者模式说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)访问 https://gemini.google.com/devmode。实际 Google 账号的关联与公网验证需要在该账号中完成。
 
 ### HTTPS 反向代理

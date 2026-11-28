@@ -130,7 +130,7 @@ test('ChatGPT DCR callback supports search/fetch and issuer-bound consent', asyn
 
 test('DCR rejects unsafe redirect URIs and unsupported metadata', async t => {
   const f = await fixture(t);
-  for (const input of [{ redirect_uris: ['http://remote.example/cb'] }, { redirect_uris: ['https://example.test/cb#fragment'] }, { redirect_uris: ['https://user:password@example.test/cb'] }, { redirect_uris: [] }, { redirect_uris: [callback], token_endpoint_auth_method: 'bogus' }, { redirect_uris: [callback], grant_types: ['password'] }, { redirect_uris: [callback], response_types: ['token'] }]) {
+  for (const input of [{ redirect_uris: ['http://remote.example/cb'] }, { redirect_uris: ['https://example.test/cb#fragment'] }, { redirect_uris: ['https://user:password@example.test/cb'] }, { redirect_uris: ['https://example.test;object-src/cb'] }, { redirect_uris: ["https://example.test'unsafe/cb"] }, { redirect_uris: [] }, { redirect_uris: [callback], token_endpoint_auth_method: 'bogus' }, { redirect_uris: [callback], grant_types: ['password'] }, { redirect_uris: [callback], response_types: ['token'] }]) {
     const res = await fetch(f.origin + '/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }); assert.equal(res.status, 400); assert.equal(res.headers.get('location'), null);
   }
 });
@@ -203,6 +203,59 @@ test('OAuth clients and hashed tokens survive restart with a fixed public resour
   assert.equal((await issued(f, client)).scope, 'project:read');
 });
 
+test('consent and authorization codes survive restart and remain single use on disk', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });
+  const client = await register(f, 'none'), auth = await consent(f, client);
+  const snapshot = await readFile(path.join(f.stateDir, 'oauth-state.json'), 'utf8');
+  assert.equal(snapshot.includes(auth.transaction), false); assert.equal(snapshot.includes(f.a.token), false);
+  assert.equal(JSON.parse(snapshot).pending.length, 1);
+  await f.stop(); await f.start();
+  assert.equal((await approve(f, auth, f.b.token)).status, 403);
+  const approved = await approve(f, auth); assert.equal(approved.status, 302);
+  const code = { ...auth, code: new URL(approved.headers.get('location')).searchParams.get('code') };
+  const saved = await readFile(path.join(f.stateDir, 'oauth-state.json'), 'utf8');
+  assert.equal(saved.includes(code.code), false); assert.equal(saved.includes(f.a.token), false);
+  assert.equal(JSON.parse(saved).pending.length, 0); assert.equal(JSON.parse(saved).codes.length, 1);
+  await f.stop(); await f.start();
+  assert.equal((await approve(f, auth)).status, 400);
+  const tokens = await exchange(f, client, code); assert.equal(tokens.status, 200);
+  await f.stop(); await f.start();
+  assert.equal((await exchange(f, client, code)).body.error, 'invalid_grant');
+  assert.equal((await mcp(f, tokens.body.access_token)).status, 200);
+  const denied = await consent(f, client);
+  assert.equal((await approve(f, denied, '', { decision: 'deny' })).status, 302);
+  await f.stop(); await f.start();
+  assert.equal((await approve(f, denied)).status, 400);
+  const invalid = await codeFor(f, client);
+  assert.equal((await exchange(f, client, invalid, { code_verifier: random() })).body.error, 'invalid_grant');
+  await f.stop(); await f.start();
+  assert.equal((await exchange(f, client, invalid)).body.error, 'invalid_grant');
+});
+
+test('legacy OAuth state without short-lived tables remains compatible', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });
+  const client = await register(f), tokens = await issued(f, client);
+  await f.stop();
+  const file = path.join(f.stateDir, 'oauth-state.json');
+  const data = JSON.parse(await readFile(file, 'utf8')); delete data.pending; delete data.codes;
+  await writeFile(file, JSON.stringify(data));
+  await f.start();
+  assert.equal((await mcp(f, tokens.access_token)).status, 200);
+  assert.equal((await issued(f, client)).scope, 'project:read');
+});
+
+test('expired persisted consent and codes stay expired after restart', async t => {
+  const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });
+  const client = await register(f, 'none'), auth = await consent(f, client), code = await codeFor(f, client);
+  const now = Date.now();
+  await f.stop();
+  const clock = t.mock.method(Date, 'now', () => now + 601_000);
+  await f.start();
+  assert.equal((await approve(f, auth)).status, 400);
+  assert.equal((await exchange(f, client, code)).body.error, 'invalid_grant');
+  clock.mock.restore();
+});
+
 test('revoking the project immediately disables existing OAuth access and refresh tokens', async t => {
   const f = await fixture(t); const client = await register(f), tokens = await issued(f, client);
   await revokeGrant(f.stateDir, f.a.id);
@@ -221,6 +274,21 @@ test('expired consent, authorization codes, access tokens and grants are rejecte
   assert.match((await expired.json()).error_description, /restart authorization.*client/i);
   clock.mock.mockImplementation(() => now + 3_601_000); assert.equal((await mcp(f, tokens.access_token)).status, 401);
   clock.mock.mockImplementation(() => now + 86_401_000); assert.equal((await token(f, client, { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, resource: f.resource })).body.error, 'invalid_grant');
+});
+
+test('consent CSP permits the registered callback origin without permitting other destinations', async t => {
+  const f = await fixture(t);
+  for (const redirect_uri of [callback, 'https://chatgpt.com/connector/oauth/callback?tenant=a', 'http://127.0.0.1:38765/callback', 'http://[::1]:38765/callback']) {
+    const client = await register(f, 'none', { redirect_uris: [redirect_uri] });
+    const auth = await consent(f, client, { redirect_uri, credential: f.a.token, client_secret: 'untrusted-extra-secret' });
+    const directives = Object.fromEntries(auth.headers.get('content-security-policy').split(';').map(part => { const [key, ...values] = part.trim().split(' '); return [key, values]; }));
+    assert.deepEqual(directives['form-action'], ["'self'", new URL(redirect_uri).origin]);
+    assert.deepEqual(directives['frame-ancestors'], ["'none'"]);
+    const saved = await readFile(path.join(f.stateDir, 'oauth-state.json'), 'utf8');
+    assert.equal(saved.includes(f.a.token), false); assert.equal(saved.includes('untrusted-extra-secret'), false);
+    const response = await approve(f, auth); assert.equal(response.status, 302);
+    assert.equal(new URL(response.headers.get('location')).origin, new URL(redirect_uri).origin);
+  }
 });
 
 test('consent prevents CSRF and escapes untrusted client/project names', async t => {
@@ -249,12 +317,11 @@ test('consent errors explain stale pages and preserve a transaction after a malf
   const allowed = await approve(f, auth); assert.equal(allowed.status, 302);
   const replay = await approve(f, auth); assert.equal(replay.status, 400);
   assert.match((await replay.json()).error_description, /restart authorization.*client/i);
-  const stale = await consent(f, client); await f.stop(); await f.start();
-  const restarted = await approve(f, stale); assert.equal(restarted.status, 400);
-  const error = await restarted.json(); assert.equal(error.error, 'invalid_request');
+  const missing = await approve(f, { transaction: random() }); assert.equal(missing.status, 400);
+  const error = await missing.json(); assert.equal(error.error, 'invalid_request');
   assert.match(error.error_description, /restart authorization.*client/i);
   const serialized = JSON.stringify(error);
-  for (const secret of [f.a.token, stale.transaction, stale.values.state]) assert.equal(serialized.includes(secret), false);
+  for (const secret of [f.a.token, auth.transaction, auth.values.state]) assert.equal(serialized.includes(secret), false);
   const wrongMethod = await fetch(f.origin + '/oauth/approve');
   assert.equal(wrongMethod.status, 405); assert.equal(wrongMethod.headers.get('allow'), 'POST');
   assert.match((await wrongMethod.json()).error_description, /POST.*restart authorization/i);
