@@ -291,6 +291,38 @@ test('consent CSP permits the registered callback origin without permitting othe
   }
 });
 
+test('browser approval commits a fresh document before navigating the callback chain', async t => {
+  const f = await fixture(t); const client = await register(f, 'none');
+  for (const decision of ['allow', 'deny']) {
+    const state = '<script>alert("x")</script>&"中文';
+    const auth = await consent(f, client, { state });
+    const response = await approve(f, auth, f.a.token, { decision }, { Accept: 'text/html,application/xhtml+xml' });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('location'), null);
+    assert.ok(response.headers.get('content-type').startsWith('text/html'));
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(response.headers.get('content-security-policy'), /form-action 'none'/);
+    const html = await response.text();
+    assert.match(html, /http-equiv="refresh"/); assert.equal(html.includes('<script>'), false);
+    assert.equal(html.includes(f.a.token), false);
+    const escaped = /href="([^"]+)"/.exec(html)?.[1]; assert.ok(escaped);
+    assert.ok(html.includes('content="0;url=' + escaped + '"'));
+    const target = new URL(escaped.replaceAll('&amp;', '&'));
+    assert.equal(target.origin + target.pathname, callback);
+    assert.equal(target.searchParams.get('state'), state);
+    assert.equal(target.searchParams.get('iss'), f.origin + '/oauth');
+    assert.equal((await approve(f, auth)).status, 400);
+    if (decision === 'allow') {
+      const exchanged = await exchange(f, client, { ...auth, code: target.searchParams.get('code') });
+      assert.equal(exchanged.status, 200);
+    } else {
+      assert.equal(target.searchParams.get('error'), 'access_denied');
+      assert.equal(target.searchParams.has('code'), false);
+    }
+  }
+});
+
 test('consent prevents CSRF and escapes untrusted client/project names', async t => {
   const payload = '<script>alert("x")</script><img src=x onerror=alert(1)>';
   const f = await fixture(t, { name: payload }); const client = await register(f, 'none', { client_name: payload });

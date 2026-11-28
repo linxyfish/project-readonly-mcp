@@ -42,7 +42,7 @@ export async function checkVersion(fetchImpl = fetch, currentCommit = undefined)
       if (!['ahead', 'behind', 'identical'].includes(comparison.status)) throw new Error('Commit histories diverged');
       updateAvailable = comparison.status === 'ahead';
     }
-    return { currentVersion: shortSha(current), latestVersion: shortSha(latest), updateAvailable, updateUrl: UPDATE_URL, status: 'ok' };
+    return { currentVersion: shortSha(current), latestVersion: shortSha(latest), latestCommit: latest, updateAvailable, updateUrl: UPDATE_URL, status: 'ok' };
   } catch {
     return { currentVersion: shortSha(validSha(current) ? current : null), latestVersion: shortSha(latest), updateAvailable: false, updateUrl: UPDATE_URL, status: 'unavailable' };
   }

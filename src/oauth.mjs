@@ -150,6 +150,14 @@ export class ProjectOAuth {
       }
       // Failed credentials must not invalidate the form; successful allow/deny remains single use.
       this.pending.delete(key); await this.save();
+      // End the form navigation before following the client's redirect chain.
+      // Chromium applies the original form-action to every HTTP redirect, including
+      // the callback's later redirect to Gemini. A fresh document avoids that trap.
+      if ((req.headers.accept ?? '').includes('text/html')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', Pragma: 'no-cache', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'" });
+        const destination = escape(target.href);
+        res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="0;url=' + destination + '"><title>返回客户端 · DSH</title><p>授权操作已完成，正在返回客户端。</p><p><a rel="noreferrer" href="' + destination + '">返回客户端 / Return to client</a></p></html>'); return;
+      }
       res.writeHead(302, { Location: target.href, 'Cache-Control': 'no-store' }); res.end(); return;
     }
     if (req.method === 'POST' && pth === this.oauthPath + '/token') {
