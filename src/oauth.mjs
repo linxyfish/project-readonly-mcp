@@ -7,6 +7,14 @@ const random = () => randomBytes(32).toString('base64url');
 const digest = value => createHash('sha256').update(value).digest('base64url');
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SCOPE = 'project:read';
+const WRITE_SCOPE = 'project:write';
+const grantScope = grant => grant?.permission === 'read-write' ? SCOPE + ' ' + WRITE_SCOPE : SCOPE;
+function scopeWithin(requested, allowed) {
+  if (typeof requested !== 'string' || !requested.length) return null;
+  const parts = requested.split(' ');
+  if (parts.some(p => !p || !allowed.split(' ').includes(p)) || new Set(parts).size !== parts.length || !parts.includes(SCOPE)) return null;
+  return parts.includes(WRITE_SCOPE) ? SCOPE + ' ' + WRITE_SCOPE : SCOPE;
+}
 const live = grant => grant && Date.parse(grant.expiresAt) > Date.now();
 class OAuthError extends Error { constructor(code, status = 400, description) { super(code); this.status = status; this.description = description; } }
 function required(params, names) {
@@ -69,9 +77,11 @@ export class ProjectOAuth {
   async authenticate(id, token) {
     const record = this.access.get(digest(token));
     if (!record || record.id !== id || record.resource !== this.resource(id) || record.expires <= Date.now()) return null;
-    const grant = await getGrant(this.stateDir, id); return live(grant) ? grant : null;
+    const grant = await getGrant(this.stateDir, id);
+    if (!live(grant) || !scopeWithin(record.scope ?? SCOPE, grantScope(grant))) return null;
+    return { ...grant, permission: (record.scope ?? SCOPE).split(' ').includes(WRITE_SCOPE) ? 'read-write' : 'read' };
   }
-  challenge(res, id) { res.setHeader('WWW-Authenticate', 'Bearer resource_metadata="' + this.metadataUrl(id) + '", scope="' + SCOPE + '"'); }
+  async challenge(res, id) { res.setHeader('WWW-Authenticate', 'Bearer resource_metadata="' + this.metadataUrl(id) + '", scope="' + grantScope(await getGrant(this.stateDir, id)) + '"'); }
   discoveryPaths() { return ['/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server' + this.oauthPath, this.oauthPath + '/.well-known/oauth-authorization-server', '/.well-known/openid-configuration', '/.well-known/openid-configuration' + this.oauthPath, this.oauthPath + '/.well-known/openid-configuration']; }
   matches(raw) { const p = raw.split('?')[0]; return p === this.oauthPath || p.startsWith(this.oauthPath + '/') || p.startsWith('/.well-known/oauth-protected-resource' + this.mcpPath + '/') || this.discoveryPaths().includes(p); }
   async handle(req, res) {
@@ -87,12 +97,13 @@ export class ProjectOAuth {
     if (cors) { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization'); }
     if (req.method === 'OPTIONS' && cors) { res.writeHead(204); res.end(); return; }
     if (req.method === 'GET' && this.discoveryPaths().includes(pth)) return reply(res, {
-      issuer: this.issuer, authorization_response_iss_parameter_supported: true, authorization_endpoint: this.issuer + '/authorize', token_endpoint: this.issuer + '/token', registration_endpoint: this.issuer + '/register', response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'], code_challenge_methods_supported: ['S256'], scopes_supported: [SCOPE]
+      issuer: this.issuer, authorization_response_iss_parameter_supported: true, authorization_endpoint: this.issuer + '/authorize', token_endpoint: this.issuer + '/token', registration_endpoint: this.issuer + '/register', response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'], code_challenge_methods_supported: ['S256'], scopes_supported: [SCOPE, WRITE_SCOPE]
     });
     const metadataPrefix = '/.well-known/oauth-protected-resource' + this.mcpPath + '/';
-    if (req.method === 'GET' && pth.startsWith(metadataPrefix) && /^[A-Za-z0-9_-]{43}$/.test(pth.slice(metadataPrefix.length)) && !url.search) return reply(res, {
-      resource: this.resource(pth.slice(metadataPrefix.length)), authorization_servers: [this.issuer], scopes_supported: [SCOPE], bearer_methods_supported: ['header'], resource_name: 'Read-only project sharing'
-    });
+    if (req.method === 'GET' && pth.startsWith(metadataPrefix) && /^[A-Za-z0-9_-]{43}$/.test(pth.slice(metadataPrefix.length)) && !url.search) {
+      const scope = grantScope(await getGrant(this.stateDir, pth.slice(metadataPrefix.length)));
+      return reply(res, { resource: this.resource(pth.slice(metadataPrefix.length)), authorization_servers: [this.issuer], scopes_supported: scope.split(' '), bearer_methods_supported: ['header'], resource_name: 'Project sharing' });
+    }
     const rateKey = req.socket.remoteAddress ?? 'unknown';
     for (const [key, value] of this.rates) if (value.until <= now) this.rates.delete(key);
     const rate = this.rates.get(rateKey) ?? { count: 0, until: now + 60000 }; this.rates.set(rateKey, rate);
@@ -115,12 +126,16 @@ export class ProjectOAuth {
       if (!client || !client.redirect_uris.includes(p.redirect_uri) || !redirectUri(p.redirect_uri)) throw new OAuthError('invalid_client');
       if (p.response_type !== 'code') throw new OAuthError('invalid_request', 400, 'response_type must be code.');
       if (p.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(p.code_challenge ?? '')) throw new OAuthError('invalid_request', 400, 'A valid PKCE code_challenge with code_challenge_method=S256 is required.');
-      if (p.scope && p.scope !== SCOPE) throw new OAuthError('invalid_request', 400, 'scope must be project:read.');
       if ((p.state?.length ?? 0) > 2048) throw new OAuthError('invalid_request', 400, 'state exceeds 2048 characters.');
       const resourcePrefix = this.origin() + this.mcpPath + '/';
       if (!p.resource?.startsWith(resourcePrefix) || !/^[A-Za-z0-9_-]{43}$/.test(p.resource.slice(resourcePrefix.length))) throw new OAuthError('invalid_target');
       const id = p.resource.slice(resourcePrefix.length), grant = await getGrant(this.stateDir, id);
       if (!live(grant)) throw new OAuthError('access_denied');
+      const scope = p.scope === undefined ? grantScope(grant) : scopeWithin(p.scope, grantScope(grant));
+      if (!scope) throw new OAuthError('invalid_scope', 400, 'Requested scope exceeds project permissions.');
+      p.scope = scope;
+      const write = scope.includes(WRITE_SCOPE);
+      const permissionLabel = write ? '允许读写项目 / Allow read-write access' : '允许读取项目 / Allow read-only access';
       if (this.pending.size >= 1000 || this.codes.size >= 1000) throw new OAuthError('temporarily_unavailable', 503);
       const transaction = random();
       const authorization = Object.fromEntries(['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'resource', 'code_challenge', 'code_challenge_method'].map(key => [key, p[key]]));
@@ -129,7 +144,7 @@ export class ProjectOAuth {
       // Chromium also checks form-action on the redirect after POST /approve.
       // Permit only this registered callback origin, or a successful consent gets stranded.
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' " + callback.origin + "; frame-ancestors 'none'; base-uri 'none'" });
-      res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权只读访问 · DSH</title><style>:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:32px 20px;line-height:1.65}main{max-width:560px;margin:32px auto}h1{font-size:24px}p,li{overflow-wrap:anywhere}label{display:block;margin-top:24px}input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;margin-top:8px;border:1px solid #888;border-radius:8px;min-height:48px}button{cursor:pointer;background:#245c43;color:white;border:0}small{display:block;margin-top:16px}code{overflow-wrap:anywhere}</style><main><h1>允许读取项目 / Allow read-only access</h1><p><strong>' + escape(client.name) + '</strong> 请求连接 <strong>' + escape(grant.name) + '</strong>。</p><p>返回客户端 / Return to: <code>' + escape(callback.origin + callback.pathname) + '</code></p><p>仅允许浏览、搜索和读取以下范围：</p><ul>' + grant.allow.map(p => '<li><code>' + escape(p) + '</code></li>').join('') + '</ul><p>授权到期：' + escape(grant.expiresAt) + '</p><form method="post" action="' + this.oauthPath + '/approve"><input type="hidden" name="transaction" value="' + transaction + '"><label>粘贴本项目的访问凭证 / Project credential<input type="password" name="credential" required autocomplete="off" maxlength="43" minlength="43"></label><button name="decision" value="allow">授权此客户端读取 / Allow read-only access</button><button name="decision" value="deny" formnovalidate>取消 / Cancel</button></form><small>凭证来自 DSH「项目只读共享」。可在 DSH 随时撤销。请核对客户端与返回地址。</small></main></html>'); return;
+      res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权项目访问 · DSH</title><style>:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:32px 20px;line-height:1.65}main{max-width:560px;margin:32px auto}h1{font-size:24px}p,li{overflow-wrap:anywhere}label{display:block;margin-top:24px}input,button{box-sizing:border-box;font:inherit;width:100%;padding:12px;margin-top:8px;border:1px solid #888;border-radius:8px;min-height:48px}button{cursor:pointer;background:#245c43;color:white;border:0}small{display:block;margin-top:16px}code{overflow-wrap:anywhere}</style><main><h1>' + permissionLabel + '</h1><p><strong>' + escape(client.name) + '</strong> 请求连接 <strong>' + escape(grant.name) + '</strong>。</p><p>返回客户端 / Return to: <code>' + escape(callback.origin + callback.pathname) + '</code></p><p>' + (write ? '允许浏览、搜索、读取、新建和修改以下范围内的文件；此客户端可更改项目代码。' : '仅允许浏览、搜索和读取以下范围：') + '</p><ul>' + grant.allow.map(p => '<li><code>' + escape(p) + '</code></li>').join('') + '</ul><p>授权到期：' + escape(grant.expiresAt) + '</p><form method="post" action="' + this.oauthPath + '/approve"><input type="hidden" name="transaction" value="' + transaction + '"><label>粘贴本项目的访问凭证 / Project credential<input type="password" name="credential" required autocomplete="off" maxlength="43" minlength="43"></label><button name="decision" value="allow">' + permissionLabel + '</button><button name="decision" value="deny" formnovalidate>取消 / Cancel</button></form><small>凭证来自 DSH「项目共享」。可在 DSH 随时撤销。请核对客户端与返回地址。</small></main></html>'); return;
     }
     if (req.method === 'POST' && pth === this.oauthPath + '/approve') {
       const originOk = !req.headers.origin || req.headers.origin === this.origin() || (req.headers.origin === 'null' && req.headers['sec-fetch-site'] === 'same-origin');
@@ -145,7 +160,8 @@ export class ProjectOAuth {
       if (transaction.state !== undefined) target.searchParams.set('state', transaction.state);
       if (p.decision === 'deny') target.searchParams.set('error', 'access_denied');
       else {
-        if (!await authenticate(this.stateDir, transaction.id, p.credential ?? '')) throw new OAuthError('access_denied', 403, 'The project credential is invalid or its grant has expired. Correct the credential and resubmit the consent form.');
+        const grant = await authenticate(this.stateDir, transaction.id, p.credential ?? '');
+        if (!grant || !scopeWithin(transaction.scope ?? SCOPE, grantScope(grant))) throw new OAuthError('access_denied', 403, 'The project credential is invalid or its grant has expired. Correct the credential and resubmit the consent form.');
         const code = random(); this.codes.set(digest(code), { ...transaction, expires: now + 60000 }); target.searchParams.set('code', code);
       }
       // Failed credentials must not invalidate the form; successful allow/deny remains single use.
@@ -183,15 +199,19 @@ export class ProjectOAuth {
         if (!record || record.expires <= now || record.client_id !== p.client_id) throw new OAuthError('invalid_grant');
       } else throw new OAuthError('unsupported_grant_type');
       // This grant has exactly one resource; omission cannot broaden its audience.
-      if (record.resource !== this.resource(record.id) || (p.resource !== undefined && p.resource !== record.resource) || (p.scope !== undefined && p.scope !== SCOPE)) throw new OAuthError('invalid_target', 400, 'resource and scope must match the authorized project.');
+      if (record.resource !== this.resource(record.id) || (p.resource !== undefined && p.resource !== record.resource)) throw new OAuthError('invalid_target', 400, 'resource and scope must match the authorized project.');
       const grant = await getGrant(this.stateDir, record.id);
       if (!live(grant)) throw new OAuthError('invalid_grant');
+      const authorizedScope = scopeWithin(record.scope ?? SCOPE, grantScope(grant));
+      if (!authorizedScope) throw new OAuthError('invalid_grant');
+      const scope = p.scope === undefined ? authorizedScope : scopeWithin(p.scope, authorizedScope);
+      if (!scope) throw new OAuthError('invalid_scope', 400, 'Scope cannot exceed the original consent.');
       if (this.access.size >= 5000 || this.refresh.size >= 5000) throw new OAuthError('temporarily_unavailable', 503);
       if (p.grant_type === 'refresh_token' && client.method === 'none') this.refresh.delete(digest(p.refresh_token));
       const access_token = random(), refresh_token = p.grant_type === 'refresh_token' && client.method !== 'none' ? p.refresh_token : random(), expires = Math.min(now + 3600000, Date.parse(grant.expiresAt));
-      const binding = { id: record.id, client_id: p.client_id, resource: record.resource };
+      const binding = { id: record.id, client_id: p.client_id, resource: record.resource, scope };
       this.access.set(digest(access_token), { ...binding, expires }); this.refresh.set(digest(refresh_token), { ...binding, expires: Date.parse(grant.expiresAt) }); await this.save();
-      return reply(res, { access_token, token_type: 'Bearer', expires_in: Math.max(1, Math.floor((expires - now) / 1000)), refresh_token, scope: SCOPE });
+      return reply(res, { access_token, token_type: 'Bearer', expires_in: Math.max(1, Math.floor((expires - now) / 1000)), refresh_token, scope });
     }
     if (['/approve', '/token', '/register'].some(suffix => pth === this.oauthPath + suffix)) {
       res.setHeader('Allow', 'POST');

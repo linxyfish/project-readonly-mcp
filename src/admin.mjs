@@ -63,6 +63,7 @@ export class ProjectReadonlyAdmin {
     return { version: (await this.currentCommit)?.slice(0, 12) ?? null, updateSupported: typeof this.updater.reload === 'function', geminiWeb: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:') }, publicOrigin: this.publicOrigin, effectiveOrigin: this.origin, mcpPath: MCP_PATH,
       transport: 'streamable-http', security: this.origin.startsWith('https:') ? 'https' : 'http', workspaces: await this.workspaceOptions(),
       chatgpt: { authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:'), retrievalTools: ['search', 'fetch'] },
+      permissions: ['read', 'read-write'], writeCapabilities: ['write_file', 'edit_file'],
       capabilities: ['get_project_overview', 'list_directory', 'find_files', 'search_text', 'read_file', 'search', 'fetch'] };
   }
   async grants() {
@@ -82,16 +83,17 @@ export class ProjectReadonlyAdmin {
   connection(created) {
     const url = this.origin + MCP_PATH + '/' + created.id;
     const authorization = 'Bearer ' + created.token;
-    return { id: created.id, name: created.name, url, token: created.token, expiresAt: created.expiresAt,
+    return { id: created.id, name: created.name, permission: created.permission, url, token: created.token, expiresAt: created.expiresAt,
       geminiWeb: { url, authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:'), setupUrl: 'https://gemini.google.com/app', helpUrl: 'https://support.google.com/gemini?p=lm_custom_connections' },
       chatgpt: { url, authentication: 'oauth2.1', dynamicClientRegistration: true, publicHttpsRequired: true, httpsConfigured: this.origin.startsWith('https:'), setupUrl: 'https://chatgpt.com/plugins', helpUrl: 'https://developers.openai.com/zh-Hans/api/docs/mcp', retrievalTools: ['search', 'fetch'] },
       geminiConfig: { mcpServers: { 'dsh-project': { httpUrl: url, headers: { Authorization: authorization } } } },
       genericConfig: { mcpServers: { 'dsh-project': { type: 'http', url, headers: { Authorization: authorization } } } } };
   }
   async create(input) {
-    exact(input, ['root', 'name', 'allow', 'expiresInHours']);
+    exact(input, ['root', 'name', 'allow', 'expiresInHours', 'permission']);
+    if (input.permission !== undefined && !['read', 'read-write'].includes(input.permission)) throw new AdminError('权限必须为只读（read）或读写（read-write）。');
     if (!Array.isArray(input.allow) || !input.allow.length) throw new AdminError('至少选择一个允许访问的文件或目录。');
-    const created = await createGrant({ stateDir: this.stateDir, root: input.root, name: input.name, allow: input.allow, expiresInHours: input.expiresInHours ?? 24 });
+    const created = await createGrant({ stateDir: this.stateDir, root: input.root, name: input.name, permission: input.permission, allow: input.allow, expiresInHours: input.expiresInHours ?? 24 });
     return this.connection(created);
   }
   async revoke(input) {
@@ -110,7 +112,7 @@ export class ProjectReadonlyAdmin {
     if (project.rootDev !== old.rootDev || project.rootIno !== old.rootIno) throw new AdminError('项目目录已经变更，请重新选择范围并创建授权。');
     const expectedTypes = old.allowTypes ?? old.allow.map(() => 'directory');
     for (let index = 0; index < old.allow.length; index++) { const fd = await openScoped(old, old.allow[index], { directory: expectedTypes[index] === 'directory' }); await fd.close(); }
-    const created = await createGrant({ stateDir: this.stateDir, root: old.root, name: old.name, allow: old.allow, expiresInHours: (Date.parse(old.expiresAt) - Date.now()) / 3600000 });
+    const created = await createGrant({ stateDir: this.stateDir, root: old.root, name: old.name, permission: old.permission, allow: old.allow, expiresInHours: (Date.parse(old.expiresAt) - Date.now()) / 3600000 });
     try {
       const next = await getGrant(this.stateDir, created.id);
       if (!next || next.rootDev !== old.rootDev || next.rootIno !== old.rootIno || JSON.stringify(next.allowTypes) !== JSON.stringify(expectedTypes)) throw new Error('SCOPE_CHANGED');

@@ -6,9 +6,19 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useRef, useSyncExternalStore } = React;
     const ns = 'project-readonly';
     const en = {
-      '项目只读共享': 'Read-only project sharing',
+      '项目共享': 'Project sharing',
       '选择文件或目录，生成 Gemini 可以连接的 MCP。': 'Choose files or directories and create an MCP connection for Gemini.',
       '只读访问': 'Read-only',
+      '读写访问': 'Read & write',
+      '访问权限': 'Access permission',
+      '新建授权权限': 'New authorization permission',
+      '连接权限': 'Connection permission',
+      '同一授权内，所有选中的文件和目录使用相同权限。': 'All selected files and directories in this authorization use the same permission.',
+      '只读授权可浏览目录、搜索和读取文件，不能修改项目文件。': 'Read-only authorizations allow browsing, searching and reading files without modifying project files.',
+      '读写授权可在所选范围内读取、创建和修改文件。': 'Read & write authorizations allow reading, creating and modifying files within the selected scope.',
+      '读写连接提供 write_file(path, content, expected_sha256) 和 edit_file(path, old_text, new_text, expected_sha256)。': 'Read & write connections provide write_file(path, content, expected_sha256) and edit_file(path, old_text, new_text, expected_sha256).',
+      '修改已有文件前先读取文件，使用返回的 SHA-256 作为 expected_sha256；新建文件时 write_file 可省略 expected_sha256 或传空字符串；已有文件仍需哈希。': 'Read an existing file first and use its returned SHA-256 as expected_sha256 before modifying it. To create a file with write_file, omit expected_sha256 or pass an empty string. Existing files still require their hash.',
+      '连接后请刷新 ChatGPT 或 Gemini 网页并刷新工具列表，再使用读写工具。': 'After connecting, refresh the ChatGPT or Gemini web page and its tool list before using the write tools.',
       '刷新': 'Refresh',
       '正在加载…': 'Loading…',
       '新建授权': 'Create authorization',
@@ -23,7 +33,7 @@ window.__ModuleLoader__.load({
       '返回上一级': 'Parent directory',
       '根目录': 'Project root',
       '打开目录': 'Open directory',
-      '先浏览项目，再勾选允许读取的文件或目录。': 'Browse the project, then select the files or directories this connection may read.',
+      '先浏览项目，再勾选允许访问的文件或目录。': 'Browse the project, then select the files or directories this connection may access.',
       '该目录没有可授权的文件。': 'No shareable files in this directory.',
       '已隐藏敏感文件、依赖目录和链接。': 'Sensitive files, dependency folders and links are hidden.',
       '加载更多': 'Load more',
@@ -72,7 +82,7 @@ window.__ModuleLoader__.load({
       '连接已撤销。': 'Connection revoked.',
       '访问地址已保存。': 'Access address saved.',
       '操作失败，请重试。': 'Operation failed. Try again.',
-      '读取文件、目录和搜索结果都受同一份授权约束。': 'File reads, directory browsing and search results share the same authorization boundary.',
+      '读取、搜索和写入都受同一份授权的范围与权限约束。': 'Reading, searching and writing follow the scope and permission of the same authorization.',
       '仅支持提供远程 MCP 配置的 Gemini 客户端；此处配置格式适用于 Gemini CLI。': 'Use a Gemini client that supports remote MCP. This configuration is for Gemini CLI.',
       '关闭': 'Close',
       '项目': 'Project',
@@ -90,7 +100,7 @@ window.__ModuleLoader__.load({
       '网页连接步骤': 'Web connection steps',
       '1. 先保存已部署、可从公网访问的 HTTPS 地址，再生成连接。': '1. Save a deployed, publicly reachable HTTPS address, then create a connection.',
       '2. 打开 Gemini → 设置 → 已关联的应用 → 自定义应用，粘贴专属 MCP URL。': '2. Open Gemini → Settings → Connected Apps → Custom apps, then paste the dedicated MCP URL.',
-      '3. 点击下一步，在 DSH 授权页粘贴连接信息中的访问凭证，确认项目和范围后授权。': '3. Continue, paste the credential from Connection details into the DSH consent page, review the project and scope, and approve.',
+      '3. 点击下一步，在 DSH 授权页粘贴连接信息中的访问凭证，确认项目、范围和权限后授权。': '3. Continue, paste the credential from Connection details into the DSH consent page, review the project, scope and permission, and approve.',
       '已支持自动注册；Gemini 高级设置中的 Client ID 和 Secret 可留空。': 'Dynamic registration is supported. Leave Client ID and Secret empty in Gemini advanced settings.',
       '打开 Gemini': 'Open Gemini',
       '开发者模式': 'Developer Mode',
@@ -101,18 +111,18 @@ window.__ModuleLoader__.load({
       '网页版使用 OAuth 授权；CLI 可展开并复制配置。': 'The web app uses OAuth. Expand the CLI section to copy its configuration.',
       '生成后可复制 URL，并在网页授权时使用一次性显示的项目凭证。': 'After creating a connection, copy its URL and use the displayed project credential on the consent page.',
       '选择文件或目录，生成 ChatGPT、Gemini 可以连接的 MCP。': 'Choose files or directories and create an MCP connection for ChatGPT or Gemini.',
-      '例如：前端代码 · 只读': 'For example: frontend code · read-only',
+      '例如：前端代码': 'For example: frontend code',
       '连接客户端': 'Connect a client',
       'ChatGPT 客户端': 'ChatGPT client',
       '2. 打开 ChatGPT 插件页面，点击 + → 添加自定义 MCP 服务器，粘贴专属 MCP URL。': '2. Open ChatGPT Plugins, select + → Add custom MCP server, and paste the dedicated MCP URL.',
       '3. 认证选择 OAuth，使用动态注册（DCR）；Client ID 和 Secret 留空。': '3. Choose OAuth with dynamic registration (DCR). Leave Client ID and Secret empty.',
-      '4. 创建并连接后，在 DSH 授权页粘贴项目凭证，核对项目和范围后授权。': '4. Create and connect, then paste the project credential on the DSH consent page. Review the project and scope before approving.',
+      '4. 创建并连接后，在 DSH 授权页粘贴项目凭证，核对项目、范围和权限后授权。': '4. Create and connect, then paste the project credential on the DSH consent page. Review the project, scope and permission before approving.',
       '已提供 search / fetch，只在授权范围内搜索和读取全文，可用于聊天和深度研究。': 'Search and fetch are available for chat and deep research, limited to the authorized files.',
       '打开 ChatGPT': 'Open ChatGPT',
       '当前地址为 HTTP；ChatGPT 客户端需要可从公网访问的 HTTPS 地址。': 'The current address uses HTTP. ChatGPT requires a publicly reachable HTTPS address.',
       '账号或工作区需允许自定义 MCP。连接后选择此插件；更新服务后在 ChatGPT 刷新工具。': 'Your account or workspace must allow custom MCP servers. Select this plugin after connecting; refresh its tools in ChatGPT after server updates.',
       '项目凭证仅粘贴到 DSH 授权页，不作为 ChatGPT 的 Client Secret。': 'Paste the project credential only into the DSH consent page, not into ChatGPT’s Client Secret field.',
-      '只读共享仍会向所选客户端发送已授权内容；代码和文档可能含提示注入，请仅授权需要的范围。': 'Read-only sharing sends authorized content to the selected client. Code and documents may contain prompt injections; share only what is needed.',
+      '共享会向所选客户端发送已授权内容；代码和文档可能含提示注入，请仅授权需要的范围和权限。': 'Sharing sends authorized content to the selected client. Code and documents may contain prompt injections; grant only the scope and permission needed.',
       'ChatGPT 官方接入说明': 'Official ChatGPT guide',
       'Gemini 官方接入说明': 'Official Gemini guide',
       '连接与授权': 'Connections & authorizations',
@@ -348,6 +358,7 @@ window.__ModuleLoader__.load({
         const [root, setRoot] = useState('');
         const [name, setName] = useState('');
         const [scopes, setScopes] = useState([]);
+        const [permission, setPermission] = useState('read');
         const [listing, setListing] = useState(null);
         const [hours, setHours] = useState('24');
         const [origin, setOrigin] = useState('');
@@ -533,7 +544,7 @@ window.__ModuleLoader__.load({
               setStatus(next);
               setOrigin(next.publicOrigin || next.effectiveOrigin);
             }
-            const result = await request('grants', 'POST', { root, name, allow: scopes, expiresInHours: Number(hours) });
+            const result = await request('grants', 'POST', { root, name, allow: scopes, permission, expiresInHours: Number(hours) });
             setSecret(result);
             setReveal(false);
             setDetailTab('connection');
@@ -555,6 +566,19 @@ window.__ModuleLoader__.load({
             setConfirm(null);
             await reload();
           });
+        }
+
+        function permissionLabel(value) { return t(value === 'read-write' ? '读写访问' : '只读访问'); }
+
+        function permissionHelp(value) {
+          return h('div', { className: 'prm-hints-stack' },
+            h('p', { className: 'prm-hint' }, t(value === 'read-write'
+              ? '读写授权可在所选范围内读取、创建和修改文件。'
+              : '只读授权可浏览目录、搜索和读取文件，不能修改项目文件。')),
+            value === 'read-write' ? h(React.Fragment, null,
+              h('p', { className: 'prm-hint' }, t('读写连接提供 write_file(path, content, expected_sha256) 和 edit_file(path, old_text, new_text, expected_sha256)。')),
+              h('p', { className: 'prm-hint' }, t('修改已有文件前先读取文件，使用返回的 SHA-256 作为 expected_sha256；新建文件时 write_file 可省略 expected_sha256 或传空字符串；已有文件仍需哈希。')),
+              h('p', { className: 'prm-hint' }, t('连接后请刷新 ChatGPT 或 Gemini 网页并刷新工具列表，再使用读写工具。'))) : null);
         }
 
         function renderStepList(keys) {
@@ -614,6 +638,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'prm-grant-top' },
                   h('div', { className: 'prm-grant-title' },
                     h('h3', null, grant.name),
+                    h('span', { className: 'prm-badge', 'aria-label': t('访问权限') + ': ' + permissionLabel(grant.permission) }, permissionLabel(grant.permission)),
                     h('span', { className: 'prm-badge ' + (grant.expired ? 'prm-badge-danger' : 'prm-badge-accent') }, t(grant.expired ? '已过期' : '生效中'))),
                   h('span', { className: 'prm-date' }, t('到期') + ' ' + new Date(grant.expiresAt).toLocaleString())),
                 h('div', { className: 'prm-meta-list' },
@@ -643,6 +668,11 @@ window.__ModuleLoader__.load({
             h('div', { className: 'prm-callout' },
               h('strong', { style: { fontWeight: 600, marginRight: 6 } }, t('连接已生成')),
               h('span', null, t('凭证仅在本次显示，请保存到客户端。离开页面后需重新生成。'))),
+            h('div', { className: 'prm-field' },
+              h('div', { className: 'prm-label-row' },
+                h('span', { className: 'prm-label-text' }, t('连接权限')),
+                h('span', { className: 'prm-badge prm-badge-accent' }, permissionLabel(secret.permission))),
+              permissionHelp(secret.permission)),
             h('div', { className: 'prm-field' },
               h('label', { className: 'prm-label-text', htmlFor: 'prm-secret-url' }, t('专属 MCP URL')),
               h('div', { className: 'prm-row-nowrap' },
@@ -681,8 +711,7 @@ window.__ModuleLoader__.load({
             h('header', { className: 'prm-header' },
               h('div', null,
                 h('div', { className: 'prm-title-row' },
-                  h('h1', null, t('项目只读共享')),
-                  h('span', { className: 'prm-badge prm-badge-accent' }, t('只读访问'))),
+                  h('h1', null, t('项目共享'))),
                 h('p', { className: 'prm-sub' }, t('选择文件或目录，生成 ChatGPT、Gemini 可以连接的 MCP。'))),
               h('div', { className: 'prm-row' },
                 button(h(React.Fragment, null, h(RefreshIcon), h('span', null, t('刷新'))), () => run(() => reload()), { className: 'prm-button prm-small', disabled: busy }))),
@@ -715,7 +744,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'prm-field-row' },
                   field(t('授权名称'), h('input', {
                     ref: nameRef, className: 'prm-input', required: true, maxLength: 120,
-                    placeholder: t('例如：前端代码 · 只读'), value: name, disabled: busy,
+                    placeholder: t('例如：前端代码'), value: name, disabled: busy,
                     onChange: e => setName(e.target.value)
                   })),
                   field(t('有效期'), h('select', {
@@ -723,13 +752,22 @@ window.__ModuleLoader__.load({
                     onChange: e => setHours(e.target.value)
                   }, [['24', '24 小时'], ['168', '7 天'], ['720', '30 天'], ['8760', '1 年']].map(([value, label]) => h('option', { value, key: value }, t(label)))))),
 
+                field(t('访问权限'), h('select', {
+                  id: 'prm-permission', className: 'prm-select', value: permission, disabled: busy,
+                  onChange: e => setPermission(e.target.value)
+                }, [['read', '只读访问'], ['read-write', '读写访问']].map(([value, label]) => h('option', { value, key: value }, t(label)))),
+                t('同一授权内，所有选中的文件和目录使用相同权限。')),
+                h('p', { className: 'prm-hint', style: { marginBottom: 16 } }, t(permission === 'read-write'
+                  ? '读写授权可在所选范围内读取、创建和修改文件。'
+                  : '只读授权可浏览目录、搜索和读取文件，不能修改项目文件。')),
+
                 h('div', { className: 'prm-field' },
                   h('label', { className: 'prm-label-text', htmlFor: 'prm-workspace' }, t('项目目录')),
                   (status?.workspaces?.length ? h('select', {
                     id: 'prm-workspace', className: 'prm-select', value: '', disabled: busy,
                     onChange: e => {
                       const selected = status?.workspaces.find(w => w.path === e.target.value);
-                      if (selected) { changeRoot(selected.path); if (!name) setName(selected.title + ' · ' + t('只读访问')); }
+                      if (selected) { changeRoot(selected.path); if (!name) setName(selected.title); }
                     }
                   }, h('option', { value: '' }, t('从工作区选择')), status.workspaces.map(w => h('option', { key: w.id, value: w.path }, w.title))) : null),
                   h('div', { className: 'prm-row-nowrap' },
@@ -745,8 +783,9 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'prm-field' },
                   h('div', { className: 'prm-label-row' },
                     h('span', { className: 'prm-label-text' }, t('允许访问的范围')),
+                    h('span', { className: 'prm-badge', 'aria-label': t('访问权限') + ': ' + permissionLabel(permission) }, permissionLabel(permission)),
                     scopes.length ? h('span', { className: 'prm-badge prm-badge-accent' }, t('已选择') + ' ' + scopes.length) : null),
-                  listing ? browser : h('div', { className: 'prm-drop-empty' }, t('先浏览项目，再勾选允许读取的文件或目录。')),
+                  listing ? browser : h('div', { className: 'prm-drop-empty' }, t('先浏览项目，再勾选允许访问的文件或目录。')),
                   scopes.length ? h('div', { className: 'prm-scopes' }, scopes.map(p => h('span', { className: 'prm-scope-chip', key: p },
                     h('code', null, p === '.' ? t('选择整个项目') + ' (.)' : p),
                     h('button', { type: 'button', className: 'prm-chip-remove', 'aria-label': t('移除') + ' ' + p, title: t('移除'), disabled: busy, onClick: () => toggleScope(p) }, h(CloseIcon, { size: 12 }))))) : null),
@@ -778,7 +817,7 @@ window.__ModuleLoader__.load({
                     type: 'submit',
                     disabled: busy || !status || !root.trim() || !name.trim() || !scopes.length
                   }, busy ? t('处理中…') : t('生成 MCP 连接')),
-                  h('p', { className: 'prm-hint prm-mutedspace' }, t('读取文件、目录和搜索结果都受同一份授权约束。')))),
+                  h('p', { className: 'prm-hint prm-mutedspace' }, t('读取、搜索和写入都受同一份授权的范围与权限约束。')))),
 
               /* Right column: 1. 授权列表 & 连接信息 (Tabbed)  2. 网页连接步骤 (Client Tabs) */
               h('aside', { className: 'prm-stack' },
@@ -820,13 +859,19 @@ window.__ModuleLoader__.load({
                         onClick: () => setConnectionClient('gemini')
                       }, t('Gemini 网页版')))),
 
+                  h('div', { className: 'prm-field' },
+                    h('div', { className: 'prm-label-row' },
+                      h('span', { className: 'prm-label-text' }, t(secret ? '连接权限' : '新建授权权限')),
+                      h('span', { className: 'prm-badge prm-badge-accent' }, permissionLabel(secret ? secret.permission : permission))),
+                    permissionHelp(secret ? secret.permission : permission)),
+
                   connectionClient === 'chatgpt'
                     ? h('div', { role: 'tabpanel', id: 'prm-panel-chatgpt', 'aria-labelledby': 'prm-tab-chatgpt' },
                         renderStepList([
                           '1. 先保存已部署、可从公网访问的 HTTPS 地址，再生成连接。',
                           '2. 打开 ChatGPT 插件页面，点击 + → 添加自定义 MCP 服务器，粘贴专属 MCP URL。',
                           '3. 认证选择 OAuth，使用动态注册（DCR）；Client ID 和 Secret 留空。',
-                          '4. 创建并连接后，在 DSH 授权页粘贴项目凭证，核对项目和范围后授权。'
+                          '4. 创建并连接后，在 DSH 授权页粘贴项目凭证，核对项目、范围和权限后授权。'
                         ]),
                         h('p', { className: 'prm-note' + (isHttps ? '' : ' prm-note-warn') },
                           t(status?.security === 'http' ? '当前地址为 HTTP；ChatGPT 客户端需要可从公网访问的 HTTPS 地址。' : '已配置 HTTPS；请确认域名可从公网访问，且反向代理转发 MCP、OAuth 和发现端点。')),
@@ -834,7 +879,7 @@ window.__ModuleLoader__.load({
                           h('p', { className: 'prm-hint' }, t('已提供 search / fetch，只在授权范围内搜索和读取全文，可用于聊天和深度研究。')),
                           h('p', { className: 'prm-hint' }, t('项目凭证仅粘贴到 DSH 授权页，不作为 ChatGPT 的 Client Secret。')),
                           h('p', { className: 'prm-hint' }, t('账号或工作区需允许自定义 MCP。连接后选择此插件；更新服务后在 ChatGPT 刷新工具。')),
-                          h('p', { className: 'prm-hint' }, t('只读共享仍会向所选客户端发送已授权内容；代码和文档可能含提示注入，请仅授权需要的范围。'))),
+                          h('p', { className: 'prm-hint' }, t('共享会向所选客户端发送已授权内容；代码和文档可能含提示注入，请仅授权需要的范围和权限。'))),
                         h('div', { className: 'prm-guide-footer' },
                           h('div', { className: 'prm-row' },
                             h('a', { className: 'prm-button prm-small', href: 'https://chatgpt.com/plugins', target: '_blank', rel: 'noreferrer' }, t('打开 ChatGPT'))),
@@ -843,14 +888,14 @@ window.__ModuleLoader__.load({
                         renderStepList([
                           '1. 先保存已部署、可从公网访问的 HTTPS 地址，再生成连接。',
                           '2. 打开 Gemini → 设置 → 已关联的应用 → 自定义应用，粘贴专属 MCP URL。',
-                          '3. 点击下一步，在 DSH 授权页粘贴连接信息中的访问凭证，确认项目和范围后授权。'
+                          '3. 点击下一步，在 DSH 授权页粘贴连接信息中的访问凭证，确认项目、范围和权限后授权。'
                         ]),
                         h('p', { className: 'prm-note' + (isHttps ? '' : ' prm-note-warn') },
                           t(status?.security === 'http' ? '当前地址为 HTTP；Gemini 网页版需要可从公网访问的 HTTPS 地址。' : '已配置 HTTPS；请确认域名可从公网访问，且反向代理转发 MCP、OAuth 和发现端点。')),
                         h('div', { className: 'prm-hints-stack' },
                           h('p', { className: 'prm-hint' }, t('已支持自动注册；Gemini 高级设置中的 Client ID 和 Secret 可留空。')),
                           h('p', { className: 'prm-hint' }, t('若账号没有自定义应用入口，可查看官方开放条件或尝试开发者模式。')),
-                          h('p', { className: 'prm-hint' }, t('只读共享仍会向所选客户端发送已授权内容；代码和文档可能含提示注入，请仅授权需要的范围。'))),
+                          h('p', { className: 'prm-hint' }, t('共享会向所选客户端发送已授权内容；代码和文档可能含提示注入，请仅授权需要的范围和权限。'))),
                         h('div', { className: 'prm-guide-footer' },
                           h('div', { className: 'prm-row' },
                             h('a', { className: 'prm-button prm-small', href: 'https://gemini.google.com/app', target: '_blank', rel: 'noreferrer' }, t('打开 Gemini')),
@@ -868,7 +913,7 @@ window.__ModuleLoader__.load({
         const Panel = createPanel(ctx, t);
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'project-readonly-mcp' }, Panel));
         // MCP Connector uses order 40 in the native sidebar panel list.
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'project-readonly-mcp', order: 41, label: () => t('项目只读共享') }, Icon));
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'project-readonly-mcp', order: 41, label: () => t('项目共享') }, Icon));
       }
     };
   }

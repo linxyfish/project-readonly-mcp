@@ -8,17 +8,17 @@ const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const defaultStateDir = resolve(packageRoot, '../.project-readonly-mcp-state');
 const specifications = {
   serve: { 'state-dir': false, port: false, host: false, 'allowed-host': true, 'base-url': false },
-  grant: { root: false, name: false, allow: true, 'expires-hours': false, 'base-url': false, out: false, 'state-dir': false },
+  grant: { permission: false, root: false, name: false, allow: true, 'expires-hours': false, 'base-url': false, out: false, 'state-dir': false },
   list: { 'state-dir': false },
   revoke: { id: false, 'state-dir': false },
 };
-const help = `项目只读 MCP（Node.js 22+ / Linux）
+const help = `项目共享 MCP（Node.js 22+ / Linux）
 
 用法：
   project-readonly-mcp serve [--state-dir path] [--port 39741] [--host 127.0.0.1]
                              [--allowed-host hostname ...] [--base-url https://mcp.example.com]
   project-readonly-mcp grant --root /absolute/project --name label --out path
-                             [--allow subdir ...] [--expires-hours 24]
+                             [--allow subdir ...] [--expires-hours 24] [--permission read|read-write]
                              [--base-url http://127.0.0.1:39741] [--state-dir path]
   project-readonly-mcp list [--state-dir path]
   project-readonly-mcp revoke --id id [--state-dir path]
@@ -149,7 +149,7 @@ async function grant(options, stateDir) {
   const url = baseUrl(options['base-url']);
   const outputPath = await preflightOutput(requestedOutputPath, root);
   const { createGrant, revokeGrant } = await import('../src/store.mjs');
-  const created = await createGrant({ stateDir, root: resolve(root), name, allow, expiresInHours: Number(expires), baseUrl: url });
+  const created = await createGrant({ stateDir, root: resolve(root), name, permission: options.permission, allow, expiresInHours: Number(expires), baseUrl: url });
   try {
     const connection = { mcpServers: { [name]: { type: 'http', url: created.url, headers: { Authorization: `Bearer ${created.token}` } } } };
     await saveConnection(outputPath, connection);
@@ -205,7 +205,7 @@ async function main() {
   if (command === 'list') {
     const { listGrants } = await import('../src/store.mjs');
     const grants = await listGrants(stateDir);
-    console.log(JSON.stringify(grants.map(({ id, name, root, expiresAt, allow, createdAt, expired }) => ({ id, name, root, expiresAt, allow, createdAt, expired })), null, 2));
+    console.log(JSON.stringify(grants.map(({ id, name, permission, root, expiresAt, allow, createdAt, expired }) => ({ id, name, permission, root, expiresAt, allow, createdAt, expired })), null, 2));
     return;
   }
   const id = required(options, 'id');

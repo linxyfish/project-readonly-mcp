@@ -14,7 +14,7 @@ async function fixture(t, options = {}) {
   const base = await mkdtemp(path.join(os.tmpdir(), 'readonly-oauth-test-'));
   const stateDir = path.join(base, 'state'), root = path.join(base, 'project');
   await mkdir(root); await writeFile(path.join(root, 'hello.txt'), 'read-only fixture');
-  const a = await createGrant({ stateDir, root, name: options.name ?? 'Project A' });
+  const a = await createGrant({ stateDir, root, name: options.name ?? 'Project A', permission: options.permission });
   const b = await createGrant({ stateDir, root, name: 'Project B' });
   let server;
   const f = { base, stateDir, root, a, b, publicOrigin: options.publicOrigin };
@@ -35,7 +35,9 @@ async function register(f, method, extra = {}) {
 }
 function authorizationParams(f, client, overrides = {}) {
   const verifier = random();
-  return { verifier, values: { client_id: client.client_id, redirect_uri: callback, response_type: 'code', scope: 'project:read', state: 'state + & = /', resource: f.resource, code_challenge: challenge(verifier), code_challenge_method: 'S256', ...overrides } };
+  const values = { client_id: client.client_id, redirect_uri: callback, response_type: 'code', scope: 'project:read', state: 'state + & = /', resource: f.resource, code_challenge: challenge(verifier), code_challenge_method: 'S256', ...overrides };
+  for (const key of Object.keys(values)) if (values[key] === undefined) delete values[key];
+  return { verifier, values };
 }
 async function consent(f, client, overrides = {}) {
   const auth = authorizationParams(f, client, overrides);
@@ -48,11 +50,11 @@ async function consent(f, client, overrides = {}) {
 async function approve(f, auth, credential = f.a.token, extra = {}, headers = {}) {
   return form(f, '/oauth/approve', { transaction: auth.transaction, decision: 'allow', credential, ...extra }, headers);
 }
-async function codeFor(f, client) {
-  const auth = await consent(f, client); const res = await approve(f, auth);
+async function codeFor(f, client, overrides = {}) {
+  const auth = await consent(f, client, overrides); const res = await approve(f, auth);
   assert.equal(res.status, 302, await res.clone().text());
   const location = new URL(res.headers.get('location'));
-  assert.equal(location.origin + location.pathname, callback); assert.equal(location.searchParams.get('state'), auth.values.state);
+  assert.equal(location.origin + location.pathname, auth.values.redirect_uri); assert.equal(location.searchParams.get('state'), auth.values.state);
   assert.ok(location.searchParams.get('code'));
   assert.equal(location.searchParams.get('iss'), (f.publicOrigin ?? f.origin) + '/oauth');
   return { ...auth, code: location.searchParams.get('code') };
@@ -67,13 +69,13 @@ async function token(f, client, values, method) {
   return { status: res.status, body: await res.json(), headers: res.headers };
 }
 async function exchange(f, client, code, overrides = {}) {
-  return token(f, client, { grant_type: 'authorization_code', code: code.code, redirect_uri: callback, code_verifier: code.verifier, resource: f.resource, ...overrides });
+  return token(f, client, { grant_type: 'authorization_code', code: code.code, redirect_uri: code.values?.redirect_uri ?? callback, code_verifier: code.verifier, resource: f.resource, ...overrides });
 }
-async function issued(f, client) {
-  const result = await exchange(f, client, await codeFor(f, client));
+async function issued(f, client, overrides = {}, expectedScope = 'project:read') {
+  const result = await exchange(f, client, await codeFor(f, client, overrides));
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.match(result.body.access_token, /^[A-Za-z0-9_-]{43}$/); assert.match(result.body.refresh_token, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(result.body.token_type, 'Bearer'); assert.equal(result.body.scope, 'project:read');
+  assert.equal(result.body.token_type, 'Bearer'); assert.equal(result.body.scope, expectedScope);
   assert.ok(result.body.expires_in > 0 && result.body.expires_in <= 3600);
   assert.equal(result.headers.get('cache-control'), 'no-store'); return result.body;
 }
@@ -81,6 +83,123 @@ async function mcp(f, tokenValue, id = f.a.id, method = 'initialize', params = {
   const res = await fetch(f.origin + '/mcp/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(tokenValue ? { Authorization: 'Bearer ' + tokenValue } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   return { status: res.status, body: await res.json(), headers: res.headers };
 }
+
+async function assertReadOnlyAccess(f, accessToken) {
+  const listed = await mcp(f, accessToken, f.a.id, 'tools/list', {});
+  assert.equal(listed.status, 200); assert.equal(listed.body.result.tools.length, 7);
+  assert.ok(listed.body.result.tools.every(tool => !['write_file', 'edit_file'].includes(tool.name)));
+  const before = await readFile(path.join(f.root, 'hello.txt'), 'utf8');
+  for (const [name, args] of [
+    ['write_file', { path: 'forbidden.txt', content: 'must not be written', expected_sha256: '' }],
+    ['edit_file', { path: 'hello.txt', old_text: before, new_text: 'must not be edited', expected_sha256: createHash('sha256').update(before).digest('hex') }]
+  ]) {
+    const denied = await mcp(f, accessToken, f.a.id, 'tools/call', { name, arguments: args });
+    assert.equal(denied.status, 200); assert.equal(denied.body.result.isError, true);
+    assert.equal(denied.body.result.content[0].text, 'TOOL_NOT_ALLOWED');
+  }
+  assert.equal(await readFile(path.join(f.root, 'hello.txt'), 'utf8'), before);
+  await assert.rejects(readFile(path.join(f.root, 'forbidden.txt')), { code: 'ENOENT' });
+}
+
+for (const redirect_uri of [callback, 'https://chatgpt.com/connector/oauth/permission-test']) {
+  for (const [label, scope, expectedScope] of [
+    ['omitted scope defaults to grant permissions', undefined, 'project:read project:write'],
+    ['explicit read scope limits a read-write grant', 'project:read', 'project:read'],
+    ['explicit read and write scopes permit writes', 'project:read project:write', 'project:read project:write']
+  ]) test(new URL(redirect_uri).hostname + ': ' + label, async t => {
+    const f = await fixture(t, { permission: 'read-write' });
+    const metadata = await (await fetch(f.origin + '/.well-known/oauth-protected-resource/mcp/' + f.a.id)).json();
+    assert.deepEqual(metadata.scopes_supported, ['project:read', 'project:write']);
+    assert.match((await mcp(f)).headers.get('www-authenticate'), /scope="project:read project:write"/);
+    const client = await register(f, 'none', { redirect_uris: [redirect_uri] });
+    const auth = await consent(f, client, { redirect_uri, scope });
+    assert.equal(Object.hasOwn(auth.values, 'scope'), scope !== undefined);
+    assert.match(auth.html, expectedScope === 'project:read' ? /Allow read-only access/ : /Allow read-write access/);
+    const formAction = auth.headers.get('content-security-policy').split(';').find(part => part.trim().startsWith('form-action ')).trim().split(' ').slice(1);
+    assert.deepEqual(formAction, ["'self'", new URL(redirect_uri).origin]);
+    const response = await approve(f, auth); assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location'));
+    assert.equal(location.origin + location.pathname, redirect_uri);
+    assert.equal(location.searchParams.get('state'), auth.values.state);
+    assert.equal(location.searchParams.get('iss'), f.origin + '/oauth');
+    const exchanged = await exchange(f, client, { ...auth, code: location.searchParams.get('code') });
+    assert.equal(exchanged.status, 200, JSON.stringify(exchanged.body)); assert.equal(exchanged.body.scope, expectedScope);
+    const accessToken = exchanged.body.access_token;
+    assert.equal((await mcp(f, accessToken, f.b.id)).status, 401);
+    if (expectedScope === 'project:read') return assertReadOnlyAccess(f, accessToken);
+    const listed = await mcp(f, accessToken, f.a.id, 'tools/list', {});
+    assert.equal(listed.body.result.tools.length, 9);
+    assert.deepEqual(listed.body.result.tools.filter(tool => ['write_file', 'edit_file'].includes(tool.name)).map(tool => tool.name), ['write_file', 'edit_file']);
+    const read = await mcp(f, accessToken, f.a.id, 'tools/call', { name: 'read_file', arguments: { path: 'hello.txt' } });
+    const written = await mcp(f, accessToken, f.a.id, 'tools/call', { name: 'write_file', arguments: { path: 'hello.txt', content: 'OAuth write succeeded', expected_sha256: read.body.result.structuredContent.sha256 } });
+    assert.equal(written.body.result.isError, undefined, JSON.stringify(written.body));
+    assert.equal(await readFile(path.join(f.root, 'hello.txt'), 'utf8'), 'OAuth write succeeded');
+    const edited = await mcp(f, accessToken, f.a.id, 'tools/call', { name: 'edit_file', arguments: { path: 'hello.txt', old_text: 'write', new_text: 'edit', expected_sha256: written.body.result.structuredContent.sha256 } });
+    assert.equal(edited.body.result.isError, undefined, JSON.stringify(edited.body));
+    assert.equal(await readFile(path.join(f.root, 'hello.txt'), 'utf8'), 'OAuth edit succeeded');
+    const created = await mcp(f, accessToken, f.a.id, 'tools/call', { name: 'write_file', arguments: { path: 'created.txt', content: 'new OAuth file', expected_sha256: '' } });
+    assert.equal(created.body.result.isError, undefined, JSON.stringify(created.body));
+    assert.equal(created.body.result.structuredContent.created, true);
+    assert.equal(await readFile(path.join(f.root, 'created.txt'), 'utf8'), 'new OAuth file');
+  });
+}
+
+test('read-only grants reject write scope for Google and ChatGPT callbacks', async t => {
+  const f = await fixture(t);
+  for (const redirect_uri of [callback, 'https://chatgpt.com/connector/oauth/permission-test']) {
+    const client = await register(f, 'none', { redirect_uris: [redirect_uri] });
+    for (const scope of ['project:write', 'project:read project:write']) {
+      const auth = authorizationParams(f, client, { redirect_uri, scope });
+      const response = await fetch(f.origin + '/oauth/authorize?' + new URLSearchParams(auth.values), { redirect: 'manual' });
+      assert.equal(response.status, 400); assert.equal(response.headers.get('location'), null);
+      assert.equal((await response.json()).error, 'invalid_scope');
+    }
+  }
+  const metadata = await (await fetch(f.origin + '/.well-known/oauth-protected-resource/mcp/' + f.a.id)).json();
+  assert.deepEqual(metadata.scopes_supported, ['project:read']);
+});
+
+for (const method of ['none', 'client_secret_basic', 'client_secret_post']) test(method + ' refresh never escalates scope and persists read-only downgrade', async t => {
+  const f = await fixture(t, { permission: 'read-write', publicOrigin: 'https://mcp.example.test' });
+  const client = await register(f, method), readOnly = await issued(f, client);
+  const refresh = (refreshToken, scope) => token(f, client, { grant_type: 'refresh_token', refresh_token: refreshToken, resource: f.resource, ...(scope === undefined ? {} : { scope }) });
+  const forbidden = await refresh(readOnly.refresh_token, 'project:read project:write');
+  assert.equal(forbidden.status, 400); assert.equal(forbidden.body.error, 'invalid_scope'); assert.equal(forbidden.body.access_token, undefined);
+  const stillRead = await refresh(readOnly.refresh_token);
+  assert.equal(stillRead.status, 200); assert.equal(stillRead.body.scope, 'project:read');
+  await assertReadOnlyAccess(f, stillRead.body.access_token);
+  const full = await issued(f, client, { scope: 'project:read project:write' }, 'project:read project:write');
+  const retained = await refresh(full.refresh_token);
+  assert.equal(retained.status, 200); assert.equal(retained.body.scope, 'project:read project:write');
+  assert.equal((await mcp(f, retained.body.access_token, f.a.id, 'tools/list', {})).body.result.tools.length, 9);
+  const reduced = await refresh(retained.body.refresh_token, 'project:read');
+  assert.equal(reduced.status, 200); assert.equal(reduced.body.scope, 'project:read');
+  await assertReadOnlyAccess(f, reduced.body.access_token);
+  if (method === 'none') assert.notEqual(reduced.body.refresh_token, retained.body.refresh_token);
+  else assert.equal(reduced.body.refresh_token, retained.body.refresh_token);
+  await f.stop(); await f.start();
+  const reescalation = await refresh(reduced.body.refresh_token, 'project:read project:write');
+  assert.equal(reescalation.status, 400); assert.equal(reescalation.body.error, 'invalid_scope');
+  const persisted = await refresh(reduced.body.refresh_token);
+  assert.equal(persisted.status, 200); assert.equal(persisted.body.scope, 'project:read');
+  await assertReadOnlyAccess(f, persisted.body.access_token);
+});
+
+for (const method of ['none', 'client_secret_basic']) test(method + ' legacy access and refresh records without scope remain read-only on a read-write grant', async t => {
+  const f = await fixture(t, { permission: 'read-write', publicOrigin: 'https://mcp.example.test' });
+  const client = await register(f, method), full = await issued(f, client, { scope: 'project:read project:write' }, 'project:read project:write');
+  await f.stop();
+  const file = path.join(f.stateDir, 'oauth-state.json'), data = JSON.parse(await readFile(file, 'utf8'));
+  for (const table of ['access', 'refresh']) for (const [, record] of data[table]) delete record.scope;
+  await writeFile(file, JSON.stringify(data));
+  await f.start();
+  await assertReadOnlyAccess(f, full.access_token);
+  const forbidden = await token(f, client, { grant_type: 'refresh_token', refresh_token: full.refresh_token, resource: f.resource, scope: 'project:read project:write' });
+  assert.equal(forbidden.status, 400); assert.equal(forbidden.body.error, 'invalid_scope');
+  const refreshed = await token(f, client, { grant_type: 'refresh_token', refresh_token: full.refresh_token, resource: f.resource });
+  assert.equal(refreshed.status, 200); assert.equal(refreshed.body.scope, 'project:read');
+  await assertReadOnlyAccess(f, refreshed.body.access_token);
+});
 
 test('OAuth metadata advertises S256, auth-code, DCR and Google path aliases', async t => {
   const f = await fixture(t, { publicOrigin: 'https://mcp.example.test' });

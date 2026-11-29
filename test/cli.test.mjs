@@ -38,6 +38,20 @@ function rejected(result) {
   assert.ok(result.stderr.trim());
 }
 
+test('CLI permission option persists read-write and rejects unknown modes', async t => {
+  const f = await fixture(t);
+  rejected(f.grant(undefined, ['--permission', 'write']));
+  assert.equal((await f.records()).length, 0);
+  const result = f.grant(undefined, ['--permission', 'read-write', '--allow', 'src']);
+  assert.equal(result.status, 0, result.stderr);
+  const id = JSON.parse(result.stdout).id;
+  const config = JSON.parse(await readFile(f.output, 'utf8'));
+  const token = config.mcpServers.demo.headers.Authorization.slice(7);
+  assert.equal((await authenticate(f.stateDir, id, token)).permission, 'read-write');
+  const listing = run(['list', '--state-dir', f.stateDir]);
+  assert.equal(listing.status, 0); assert.equal(JSON.parse(listing.stdout)[0].permission, 'read-write');
+});
+
 test('CLI grant emits only metadata; output imports as Bearer HTTP MCP configuration; list/revoke hide secrets', async t => {
   const f = await fixture(t);
   const created = f.grant(undefined, ['--allow', 'src', '--allow', 'docs', '--expires-hours', '0.5']);

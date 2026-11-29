@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Project Read-only MCP",
-    "description": "Project-scoped directory browsing, code search and file reading with independent random endpoints, credentials and revocation."
+    "title": "Project sharing",
+    "description": "Share selected project files with read-only or read & write access, independent random endpoints, credentials and revocation."
   }
 }

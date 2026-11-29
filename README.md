@@ -1,6 +1,6 @@
-# 项目只读共享 · DSH 插件
+# 项目共享 · DSH 插件
 
-在 DSH 左侧 **MCP 连接器下方**打开“项目只读共享”，选择项目内允许读取的文件或目录，生成独立 MCP URL 和 Bearer 凭证，供 ChatGPT 客户端、Gemini 网页版自定义应用、Gemini CLI 等远程 MCP 客户端连接。
+在 DSH 左侧 **MCP 连接器下方**打开“项目共享”，选择项目内允许访问的文件或目录和只读／读写权限，生成独立 MCP URL 和 Bearer 凭证，供 ChatGPT 客户端、Gemini 网页版自定义应用、Gemini CLI 等远程 MCP 客户端连接。
 
 插件包含 DSH Host、React 管理页面和 Streamable HTTP MCP 服务，复用 DSH 现有监听端口，随 DSH 启停。版本：0.3.1。
 
@@ -9,7 +9,7 @@
 - Node.js 22 或更新版本。
 - Linux，且挂载可用的 procfs；文件安全检查使用 `/proc/self/fd`、`O_NOFOLLOW` 和文件描述符。macOS / Windows 请在 Linux 虚拟机或容器内运行服务。
 - 管理页面需要 DSH Web 宿主。已核验的宿主版本为 `@deepseek-ai/dsh@0.2.1-rc.2`；其他版本需要具备 `webServer`、`connection.fetch`、`clientModules` 及客户端 `main`、`sidebar.panellist`、`locale` 接口。工作区选择还使用可选的 `workspaceRegistry`。
-- 侧栏顺序为 MCP 连接器（40）→ 项目只读共享（41）。本插件通过正式槽位注册导航，不修改 DSH 账户菜单源码。
+- 侧栏顺序为 MCP 连接器（40）→ 项目共享（41）。本插件通过正式槽位注册导航，不修改 DSH 账户菜单源码。
 
 ## 安装到 DSH
 
@@ -27,7 +27,7 @@ npm test
 @local/project-readonly-mcp@link:/absolute/path/to/project-readonly-mcp
 ```
 
-安装并启用 bundle 后，刷新 DSH 页面，点击左侧“项目只读共享”。浏览器资源已经写成 DSH ModuleLoader 模块，无需额外打包，也无需另外启动网站。
+安装并启用 bundle 后，刷新 DSH 页面，点击左侧“项目共享”。浏览器资源已经写成 DSH ModuleLoader 模块，无需额外打包，也无需另外启动网站。
 
 默认复用 DSH origin。远程客户端需要其他域名时，在管理页保存可访问的 HTTP(S) origin，或者在插件配置中设置 `publicOrigin`。状态默认保存在包的兄弟目录 `../.project-readonly-mcp-state`；可在 Host 插件配置中用绝对路径 `stateDir` 指定私有目录。状态目录与共享项目不得互相包含。升级现有安装时，应保留原 `stateDir`，以保留授权。
 
@@ -40,10 +40,10 @@ npm test
 ## 页面使用
 
 1. 选择工作区或输入 DSH 服务器上的项目绝对路径，点击“浏览文件”。
-2. 勾选允许读取的文件、目录，或显式选择整个项目；默认不选择范围。
-3. 填写授权名称，选择有效期，点击“生成 MCP 连接”。
+2. 勾选允许访问的文件、目录，或显式选择整个项目；默认不选择范围。
+3. 填写授权名称，选择“只读”或“读写”（默认只读），设置有效期，点击“生成 MCP 连接”。
 4. 保存本次显示的 URL 和凭证，或复制 / 下载 Gemini CLI 配置。离开页面后无法找回明文凭证。
-5. 在授权列表中复制 URL、重新生成连接或撤销。重新生成立即使旧 URL / 凭证失效，保留原范围与剩余有效期。
+5. 在授权列表中复制 URL、重新生成连接或撤销。重新生成立即使旧 URL / 凭证失效，保留原范围、权限与剩余有效期。
 
 ## ChatGPT 客户端接入
 
@@ -53,7 +53,7 @@ npm test
 2. 选择项目、允许范围和有效期，生成连接，保存本次显示的 URL 和项目凭证。在“网页连接步骤”选择“ChatGPT 客户端”。
 3. 打开 [ChatGPT 插件](https://chatgpt.com/plugins)，点击 **+ → Add custom MCP server（添加自定义 MCP 服务器）**，填写名称和专属 MCP URL。账号、工作区策略和客户端版本决定此入口是否可用。
 4. 认证选择 **OAuth**，使用 **DCR**；Client ID / Secret 留空。项目凭证不是 OAuth Client Secret。阅读 ChatGPT 风险提示并创建、连接插件。
-5. 在 DSH 授权页核对客户端、返回地址、项目、范围和有效期，粘贴项目凭证后授权。ChatGPT 获取另行签发、绑定本项目的 OAuth token。
+5. 在 DSH 授权页核对客户端、返回地址、项目、范围、权限和有效期，粘贴项目凭证后授权。ChatGPT 获取另行签发、绑定本项目的 OAuth token。
 6. 新建聊天，通过 @ 选择该插件，先试“搜索项目中包含 login 的文件，再读取其中一份全文”；也可在深度研究中选择它。更新服务后，在 ChatGPT 插件连接中点击 Refresh 刷新工具，再开始新对话。
 
 服务提供标准只读工具 search(query) 和 fetch(id)，声明输出 schema；同一结果同时以 structuredContent 和单个 JSON TextContent 返回。search 按文件相对路径或全文做大小写不敏感的字面匹配，返回去重后的文档标识、标题、引用 URL；它不是语义搜索，大项目只返回有界扫描中的结果，未匹配不代表整个项目不存在。fetch 读取完整 UTF-8 文件，最大 1 MiB，超过限制返回错误，不把分段文本当作全文。原有目录、行号检索和分段读取工具仍可使用。
@@ -69,9 +69,9 @@ npm test
 依据 [Google 自定义应用帮助](https://support.google.com/gemini?p=lm_custom_connections)和 [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)实现 OAuth 2.1 授权码 + PKCE S256、动态客户端注册、资源发现与刷新。支持 Google 当前接受的 MCP 2025-11-25 和 Streamable HTTP；工具结果同时带可直接读取的 TextContent JSON。
 
 1. 部署公网 HTTPS 入口，在“访问地址”保存其 origin。内网 HTTP、localhost、局域网域名无法由 Google 访问；仅保存 https 字符串不会创建网络入口。
-2. 选择项目、范围和有效期，生成 MCP 连接，保留本次显示的项目凭证。
+2. 选择项目、范围、权限和有效期，生成 MCP 连接，保留本次显示的项目凭证。
 3. Gemini → 设置 → 已关联的应用（Connected Apps）→ 自定义应用（Custom apps），粘贴专属 MCP URL。支持 DCR，Client ID / Secret 留空即可自动注册。
-4. 点击下一步进入 DSH 授权页，核对客户端、返回地址、项目、范围，粘贴刚才的项目凭证并授权。项目凭证只提交到 DSH；Gemini 获取另行签发的 OAuth token。
+4. 点击下一步进入 DSH 授权页，核对客户端、返回地址、项目、范围与权限，粘贴刚才的项目凭证并授权。项目凭证只提交到 DSH；Gemini 获取另行签发的 OAuth token。
 5. 连接后可用 @ 选中应用，要求列出目录或读取已授权文件。旧连接可“重新生成连接”后重新关联；这会撤销旧 URL 和 OAuth 访问。
 
 浏览器提交授权后，服务返回完成页面，再自动跳转到已登记的客户端回调地址，并提供“返回客户端”链接。完成页面结束原表单导航，避免 Chromium 把表单的安全策略继续应用到 Google 回调后的多级跳转；非浏览器客户端仍收到标准 302 回调。
@@ -128,9 +128,9 @@ OAuth 动态注册支持 client_secret_basic（省略认证方式时的默认值
 
 客户端必须能访问 DSH 的地址。跨互联网使用时，需要已有的 HTTPS 反向代理或网络入口，保留 MCP 请求的路径、方法和 Authorization Header。页面中的“访问地址”设置不配置 DNS、TLS 或网络转发。MCP 使用独立 Bearer 认证，管理操作使用 DSH 自身 owner 访问检查。
 
-## 只读范围
+## 权限与工具范围
 
-仅开放以下 MCP 工具：
+所有授权提供以下只读 MCP 工具；读写授权还提供后文的两个写入工具：
 
 | 工具 | 用途 |
 | --- | --- |
@@ -138,11 +138,32 @@ OAuth 动态注册支持 client_secret_basic（省略认证方式时的默认值
 | `list_directory` | 列出授权内目录 |
 | `find_files` | 按名称查找文件 |
 | `search_text` | 搜索授权内文本 |
-| `read_file` | 读取授权内文件 |
+| `read_file` | 读取授权内文件并返回 SHA-256 |
+| `search` / `fetch` | 搜索文档／读取全文，供 ChatGPT 和 Gemini 使用 |
 
-每份授权具有独立随机入口 ID、随机 Token、允许路径及类型和有效期。服务端只保存 Token 的 SHA-256 哈希；每次请求及返回前重新验证授权。A Token 不能用于 B URL；精确文件授权不会因为文件变成目录而扩大范围。
+每份授权具有独立随机入口 ID、随机 Token、允许路径及类型、权限和有效期。服务端只保存 Token 的 SHA-256 哈希；每次请求及返回前重新验证授权。A Token 不能用于 B URL；精确文件授权不会因为文件变成目录而扩大范围。
 
-服务拒绝目录穿越、符号链接、硬链接、特殊文件和根目录替换，默认排除 `.env`、常见私钥、`.git`、`node_modules` 等。此排除规则不检测普通源码中的全部秘密，授权范围应由项目所有者检查。目录授权会包含后续新增文件。只读约束适用于本 MCP 通道，客户端已有的其他工具权限由其自身管理。
+服务拒绝目录穿越、符号链接、硬链接、特殊文件和根目录替换，默认排除 `.env`、常见私钥、`.git`、`node_modules` 等。此排除规则不检测普通源码中的全部秘密，授权范围应由项目所有者检查。目录授权会包含后续新增文件。权限约束适用于本 MCP 通道，客户端已有的其他工具权限由其自身管理。
+
+### 读写授权
+
+权限保存在每份授权中：
+
+| 权限 | 值 | 能力 |
+| --- | --- | --- |
+| 只读（默认） | `read` | 浏览、搜索和读取，共 7 个工具 |
+| 读写 | `read-write` | 只读能力加新建、整文件写入和精确文本编辑，共 9 个工具 |
+
+旧授权没有权限字段时继续按只读处理；重新生成连接保留权限。需要由只读改为读写时，新建一份读写授权并重新关联客户端，可撤销旧授权。
+
+读写授权的两个工具为：
+
+- `write_file(path, content, expected_sha256)`：写入 UTF-8 文本；修改现有文件前先读取并提供当前 SHA-256。新建文件时可省略 `expected_sha256` 或传空字符串，只在目标不存在且父目录已存在、已获目录授权时创建。省略哈希不会覆盖已有文件；参数错误会返回具体字段和修正提示。路径相对于共享项目根目录，例如根目录为 `trade-admin-backer` 时使用 `backend/mcp_test.md`，根目录已是 `backend` 时使用 `mcp_test.md`。
+- `edit_file(path, old_text, new_text, expected_sha256)`：用当前文件哈希执行唯一匹配的字面文本替换；缺少匹配、多处匹配或哈希过期均拒绝。
+
+单文件最大 1 MiB，写入前后检查授权，提交前再次检查。写入通过同目录临时文件和原子替换完成，失败时清理临时文件；同一服务内对同一项目串行写入。外部编辑器及其他服务进程不参与此锁，操作前应读取最新内容并避免同时修改同一文件。精确文件授权可修改该文件，不授权同级文件或新建已消失的文件；目录授权包含该目录后续新增文件。服务不提供删除、移动、目录创建或命令执行工具。
+
+ChatGPT 与 Gemini 网页均使用 OAuth 2.1 + PKCE/DCR。只读 scope 为 `project:read`；读写为 `project:read project:write`。授权页显示实际请求权限和范围，客户端可只申请读取；已签发的只读 token 不会因底层授权升级而获得写权限，刷新也不能提升原授权 scope。历史 OAuth token 继续按只读处理。完成更新后在网页中刷新工具列表并新建对话；写入需使用支持写操作的聊天／应用模式，深度研究等只读模式只使用检索工具。真实账号可用入口及客户端是否开放写操作由对应平台决定。
 
 ## 命令行模式
 
@@ -152,6 +173,7 @@ CLI 可独立运行；使用 DSH 插件时无需启动独立服务。
 node bin/cli.mjs --help
 node bin/cli.mjs serve
 node bin/cli.mjs grant --root /absolute/project --name project-a --allow src --allow docs --out /private/project-a.json
+node bin/cli.mjs grant --root /absolute/project --name project-write --allow src --permission read-write --out /private/project-write.json
 node bin/cli.mjs list
 node bin/cli.mjs revoke --id <grant-id>
 node scripts/try-demo.mjs --connection /private/project-a.json
@@ -175,7 +197,7 @@ npm pack --dry-run
 DSH_VERIFY_ORIGIN=http://localhost:3080 npm run verify:native
 ```
 
-如果域名只能在浏览器所在机器解析，可额外设置 `DSH_VERIFY_CONNECT_ORIGIN` 为同一 DSH 服务的可达地址；请求仍保留原 URL 的 Host。脚本检查实际 GUI 下发的插件、侧栏消费者、目录浏览、MCP 握手、单文件读取、越权拒绝和撤销。验证仅为仓内演示项目创建临时授权，并在结束时撤销；不自动授权真实项目。验证结果不代表已在 Gemini 账户中完成配置或验证公网连通性。
+如果域名只能在浏览器所在机器解析，可额外设置 `DSH_VERIFY_CONNECT_ORIGIN` 为同一 DSH 服务的可达地址；请求仍保留原 URL 的 Host。脚本检查实际 GUI 下发的插件与权限选择、侧栏消费者、目录浏览、MCP 握手、只读／读写工具隔离和 OAuth scope、单文件读取、越权拒绝和撤销。验证为仓内演示项目和隔离的临时项目创建临时授权，在临时项目实际创建、编辑文件并检查覆盖拒绝与参数错误提示，结束时撤销授权并清理临时项目；不自动授权真实项目。验证结果不代表已在 Gemini 账户中完成配置或验证公网连通性。
 
 ## 源码结构与上传 GitHub
 
@@ -185,6 +207,6 @@ DSH_VERIFY_ORIGIN=http://localhost:3080 npm run verify:native
 - `bin/`：独立 CLI。
 - `test/`、`demo/`、`scripts/`：测试、演示项目和验证脚本。
 - `cordis.patch.yml`：DSH bundle 注册。
-- `ARCHITECTURE.md`：原项目的后续多项目框架规划；当前实现是本文介绍的只读插件。
+- `ARCHITECTURE.md`：原项目的后续多项目框架规划；当前实现是本文介绍的项目共享插件。
 
 项目包含依赖锁文件、MIT 许可证、Git 忽略规则与 CI，可直接作为 GitHub 仓库内容上传。运行状态、连接凭证、依赖目录和本机诊断配置不属于源码；忽略规则已排除常见运行产物。包保持 `private: true`，可发布 GitHub 源码，需要发布 npm 时再确定公开包名和元数据。

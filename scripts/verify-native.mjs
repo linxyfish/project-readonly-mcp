@@ -2,6 +2,9 @@ import http from 'node:http';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 const origin = new URL(process.env.DSH_VERIFY_ORIGIN ?? 'http://localhost:3080').origin;
@@ -58,6 +61,9 @@ const status = await admin('status');
 assert.equal(status.geminiWeb?.authentication, 'oauth2.1', 'reload the plugin or restart DSH to load web OAuth support');
 assert.equal(status.chatgpt?.authentication, 'oauth2.1', 'reload the plugin or restart DSH to load ChatGPT support');
 assert.deepEqual(status.chatgpt.retrievalTools, ['search', 'fetch']);
+assert.deepEqual(status.permissions, ['read', 'read-write'], 'reload the plugin to load permission support');
+assert.deepEqual(status.writeCapabilities, ['write_file', 'edit_file']);
+assert.ok(resource.text.includes("permission, setPermission"), 'permission selection is served in the actual GUI');
 assert.ok(resource.text.includes("t('ChatGPT 客户端')"), 'ChatGPT setup is served in the actual GUI');
 assert.ok(resource.text.includes("t('Gemini 网页版')"), 'Gemini web setup is served in the actual GUI');
 const discovery = await raw('/.well-known/oauth-authorization-server/project-readonly/oauth');
@@ -69,13 +75,23 @@ assert.equal(metadata.registration_endpoint, metadata.issuer + '/register');
 assert.equal(metadata.authorization_response_iss_parameter_supported, true);
 const before = (await admin('grants')).grants.length;
 const issued = [];
-let client;
+let client, writeClient, temporaryProject;
 try {
   const root = fileURLToPath(new URL('../demo/project-a', import.meta.url));
   const browse = await admin('browse', 'POST', { root, path: 'src' });
   assert.ok(browse.entries.some(e => e.name === 'auth'));
   const a = await admin('grants', 'POST', { root, name: 'native-verification-file', allow: ['src/auth/login.js'], expiresInHours: 1 }); issued.push(a.id);
   const b = await admin('grants', 'POST', { root, name: 'native-verification-docs', allow: ['docs'], expiresInHours: 1 }); issued.push(b.id);
+  const writable = await admin('grants', 'POST', { root, name: 'native-verification-write', allow: ['docs'], permission: 'read-write', expiresInHours: 1 }); issued.push(writable.id);
+  assert.equal(a.permission, 'read');
+  assert.equal(writable.permission, 'read-write');
+  const rwTools = await raw(writable.url, { method: 'POST', headers: { Authorization: 'Bearer ' + writable.token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+  assert.equal(rwTools.status, 200);
+  const available = JSON.parse(rwTools.text).result.tools;
+  assert.equal(available.length, 9);
+  assert.ok(['write_file', 'edit_file'].every(name => available.some(t => t.name === name && t.annotations.readOnlyHint === false && t.outputSchema)));
+  const rwResource = await raw('/.well-known/oauth-protected-resource/project-readonly/mcp/' + writable.id);
+  assert.deepEqual(JSON.parse(rwResource.text).scopes_supported, ['project:read', 'project:write']);
   assert.equal(a.geminiConfig.mcpServers['dsh-project'].httpUrl, a.url);
   assert.equal(a.geminiWeb.url, a.url);
   assert.equal(a.chatgpt.url, a.url);
@@ -92,8 +108,33 @@ try {
     const result = await raw(url, { method: init.method ?? 'POST', headers, body: init.body });
     return new Response(result.text || null, { status: result.status, headers: result.headers });
   };
+  // Exercise actual writes in an isolated temporary project, never in a user project.
+  temporaryProject = await mkdtemp(join(tmpdir(), 'dsh-native-write-'));
+  const writeRoot = join(temporaryProject, 'trade-admin-backer');
+  await mkdir(join(writeRoot, 'backend'), { recursive: true });
+  const testGrant = await admin('grants', 'POST', { root: writeRoot, name: 'native-write-compatibility', allow: ['backend'], permission: 'read-write', expiresInHours: 1 }); issued.push(testGrant.id);
+  writeClient = new Client({ name: 'native-write-verification', version: '1' });
+  await writeClient.connect(new StreamableHTTPClientTransport(new URL(testGrant.url), { requestInit: { headers: { Authorization: 'Bearer ' + testGrant.token } }, fetch: routedFetch }));
+  const writeSchema = (await writeClient.listTools()).tools.find(t => t.name === 'write_file').inputSchema;
+  assert.deepEqual(writeSchema.required, ['path', 'content']);
+  const testPath = 'backend/mcp_test.md', testContent = '# MCP write verification';
+  const saved = await writeClient.callTool({ name: 'write_file', arguments: { path: testPath, content: testContent } });
+  assert.equal(saved.isError, undefined); assert.equal(saved.structuredContent.created, true);
+  assert.equal(await readFile(join(writeRoot, testPath), 'utf8'), testContent);
+  const overwrite = await writeClient.callTool({ name: 'write_file', arguments: { path: testPath, content: 'must not overwrite' } });
+  assert.equal(overwrite.isError, true); assert.equal(JSON.parse(overwrite.content[0].text).error, 'FILE_ALREADY_EXISTS');
+  const malformed = await writeClient.callTool({ name: 'write_file', arguments: { path: testPath } });
+  assert.equal(malformed.isError, true); assert.match(JSON.parse(malformed.content[0].text).message, /content/);
+  const edited = await writeClient.callTool({ name: 'edit_file', arguments: { path: testPath, old_text: 'verification', new_text: 'verified', expected_sha256: saved.structuredContent.sha256 } });
+  assert.equal(edited.isError, undefined);
+  assert.equal(await readFile(join(writeRoot, testPath), 'utf8'), '# MCP write verified');
+  const nullable = await writeClient.callTool({ name: 'write_file', arguments: { path: 'backend/nullable.md', content: '# Optional hash', expected_sha256: null } });
+  assert.equal(nullable.isError, undefined); assert.equal(nullable.structuredContent.created, true);
   await client.connect(new StreamableHTTPClientTransport(new URL(a.url), { requestInit: { headers: { Authorization: 'Bearer ' + a.token } }, fetch: routedFetch }));
   const listed = await client.listTools();
+  assert.equal(listed.tools.length, 7);
+  assert.ok(!listed.tools.some(t => ['write_file', 'edit_file'].includes(t.name)));
+  assert.equal((await client.callTool({ name: 'write_file', arguments: { path: 'src/auth/login.js', content: 'denied', expected_sha256: '' } })).isError, true);
   assert.ok(['search', 'fetch'].every(name => listed.tools.some(tool => tool.name === name && tool.outputSchema && tool.annotations.readOnlyHint)));
   const found = await client.callTool({ name: 'search', arguments: { query: 'login' } });
   assert.deepEqual(found.structuredContent.results.map(row => row.title), ['src/auth/login.js']);
@@ -109,9 +150,16 @@ try {
   await admin('revoke', 'POST', { id: a.id }); issued.splice(issued.indexOf(a.id), 1);
   await assert.rejects(client.callTool({ name: 'read_file', arguments: { path: 'src/auth/login.js' } }));
   console.log(JSON.stringify({ gui: origin, package: entry.id, client_asset_http: resource.status, navigation: 'sidebar.panellist: MCP Connector (40) → project-readonly-mcp (41)', panel: 'main → project-readonly-mcp', available_workspaces: status.workspaces.length,
-    checks: ['real GUI serves plugin client code', 'native sidebar consumes panel entries; plugin has no More registration', 'directory browsing via DSH API', 'Gemini web OAuth discovery, S256 and scoped Bearer challenge', 'Gemini CLI httpUrl/Bearer configuration', 'MCP initialization via existing DSH listener', 'ChatGPT search/fetch schemas, citations and complete file text', 'OAuth issuer identification advertised', 'authorized single file readable', 'unselected file rejected', 'another grant URL rejected with old token', 'revocation applies to connected client'] }, null, 2));
+    checks: ['actual new-file write without hash and with null hash, SHA-256 edit, and overwrite rejection in isolated temporary project', 'malformed write parameters identify the missing field', 'read and read-write permission selection served by existing GUI', 'read-only grant exposes 7 tools and rejects writes', 'read-write grant exposes 9 tools with write annotations and OAuth scope', 'real GUI serves plugin client code', 'native sidebar consumes panel entries; plugin has no More registration', 'directory browsing via DSH API', 'Gemini web OAuth discovery, S256 and scoped Bearer challenge', 'Gemini CLI httpUrl/Bearer configuration', 'MCP initialization via existing DSH listener', 'ChatGPT search/fetch schemas, citations and complete file text', 'OAuth issuer identification advertised', 'authorized single file readable', 'unselected file rejected', 'another grant URL rejected with old token', 'revocation applies to connected client'] }, null, 2));
 } finally {
   await client?.close().catch(() => {});
-  for (const id of issued) await admin('revoke', 'POST', { id });
+  await writeClient?.close().catch(() => {});
+  try { for (const id of issued) await admin('revoke', 'POST', { id }); }
+  finally {
+    if (temporaryProject) {
+      assert.ok(temporaryProject.startsWith(join(tmpdir(), 'dsh-native-write-')));
+      await rm(temporaryProject, { recursive: true, force: true });
+    }
+  }
   assert.equal((await admin('grants')).grants.length, before);
 }

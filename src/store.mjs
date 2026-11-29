@@ -27,6 +27,8 @@ async function load(stateDir, id) {
     if (grant.version !== 1 || grant.id !== id || !Array.isArray(grant.allow) || !/^[a-f0-9]{64}$/.test(grant.tokenHash)) return null;
     if (grant.allowTypes !== undefined && (!Array.isArray(grant.allowTypes) || grant.allowTypes.length !== grant.allow.length
       || grant.allowTypes.some(type => !['file', 'directory'].includes(type)))) return null;
+    if (grant.permission !== undefined && !['read', 'read-write'].includes(grant.permission)) return null;
+    grant.permission ??= 'read';
     return grant;
   } catch { return null; }
   finally { await file?.close(); await root?.close(); }
@@ -47,9 +49,10 @@ export async function validateProjectRoot(root, stateDir) {
     return { root: canonicalRoot, rootDev: String(st.dev), rootIno: String(st.ino) };
   } finally { await project?.close(); await state.close(); }
 }
-export async function createGrant({ stateDir, root, name = '项目只读', allow = ['.'], expiresInHours = 24, baseUrl = 'http://127.0.0.1:39741' }) {
+export async function createGrant({ stateDir, root, name = '项目共享', permission = 'read', allow = ['.'], expiresInHours = 24, baseUrl = 'http://127.0.0.1:39741' }) {
   if (typeof name !== 'string' || !name.trim() || name.length > 120 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('INVALID_NAME');
   if (!Number.isFinite(expiresInHours) || expiresInHours <= 0 || expiresInHours > 8760) throw new Error('INVALID_EXPIRY');
+  if (!['read', 'read-write'].includes(permission)) throw new Error('INVALID_PERMISSION');
   const base = new URL(baseUrl);
   if (base.username || base.password || base.search || base.hash || base.pathname !== '/' || !['http:', 'https:'].includes(base.protocol)) throw new Error('INVALID_BASE_URL');
   if (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) throw new Error('HTTPS_REQUIRED_FOR_REMOTE');
@@ -61,7 +64,7 @@ export async function createGrant({ stateDir, root, name = '项目只读', allow
     if (allowed.some(excluded)) throw new Error('EXCLUDED_SCOPE');
     const id = randomBytes(32).toString('base64url');
     const token = randomBytes(32).toString('base64url');
-    const grant = { version: 1, id, name: name.trim(), ...project, allow: allowed,
+    const grant = { version: 1, id, name: name.trim(), permission, ...project, allow: allowed,
       createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + expiresInHours * 3600000).toISOString(), tokenHash: hash(token).toString('hex') };
     // Both alternatives use descriptor-pinned, no-link checks. A failed directory
     // lookup never authorizes a path unless opening a regular nlink=1 file succeeds.
@@ -78,7 +81,7 @@ export async function createGrant({ stateDir, root, name = '项目只读', allow
     try { await file.writeFile(JSON.stringify(grant, null, 2) + '\n'); await file.sync(); }
     catch (error) { await unlink('/proc/self/fd/' + state.fd + '/' + id + '.json').catch(() => {}); throw error; }
     finally { await file.close(); }
-    return { id, url: base.origin + '/mcp/' + id, token, root: grant.root, name: grant.name, expiresAt: grant.expiresAt };
+    return { id, url: base.origin + '/mcp/' + id, token, root: grant.root, name: grant.name, permission: grant.permission, expiresAt: grant.expiresAt };
   } finally { await state.close(); }
 }
 export async function authenticate(stateDir, id, token) {
