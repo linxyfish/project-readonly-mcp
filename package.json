@@ -5,7 +5,8 @@
   "type": "module",
   "description": "在 DSH 左侧 MCP 连接器下方管理项目只读与读写共享，为 ChatGPT、Gemini 等 MCP 客户端生成限定范围和权限的 URL 和凭证",
   "bin": {
-    "project-readonly-mcp": "bin/cli.mjs"
+    "project-readonly-mcp": "bin/cli.mjs",
+    "project-readonly-mcp-stdio": "bin/stdio.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",

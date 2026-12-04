@@ -72,7 +72,7 @@ async function bodyOf(req, maxBytes = 32768) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw new AccessError('INVALID_JSON'); }
 }
-function makeMcp(grant, check, resource, recordUnsupported) {
+export function makeMcp(grant, check, resource, recordUnsupported) {
   const available = grant.permission === 'read-write' ? tools.concat(writeTools) : tools;
   const server = new Server({ name: 'project-readonly', version: '0.3.1', title: '项目共享 MCP' }, {
     capabilities: { tools: {}, resources: {}, prompts: {} },
